@@ -423,7 +423,13 @@ Android и ждёт ответа до 60 с; ждёт при этом тольк
   (приватное пространство/другой пользователь), тогда план становится device-wide disallow минус пресет, транспорт
   и пользовательские исключения (`isServerWhitelistInvisible`).
 - **Прямые домены и IP.**
-  `dispatcher.inspect_domain_routing` учит пары домен→IP из DNS-ответов (UDP/53) и TLS SNI.
+  `dispatcher.inspect_domain_routing` учит пары домен→IP из DNS-ответов (UDP/53), TLS SNI и QUIC.
+  Для QUIC разбирается первый Initial: снимается header protection, пакет расшифровывается ключом
+  из DCID (RFC 9001 для v1, RFC 9369 для v2), из ClientHello достаётся SNI. ClientHello с
+  постквантовым key share не влезает в один Initial, поэтому фрагменты CRYPTO собираются по DCID
+  (TTL 3 с, до 64 записей), а ключи кэшируются там же. При ECH внешний SNI — обманка, и пара не
+  публикуется. Разбор идёт до `try_handle`, поэтому тот же пакет уже получает верный вердикт;
+  при неудаче пакет идёт как раньше.
   Список прямых доменов приходит из правила в `UPDATE_DOMAINS|enabled=…;whitelist=…;domains=…;ip_enabled=…;ip_whitelist=…;ips=…`,
   шаблон адресов — в `UPDATE_IPS`. Совпавшие потоки `direct_relay` уводит мимо TURN; режимы «белый/чёрный»
   для доменов и IP независимы (`domains_is_whitelist`, `ip_is_whitelist`).

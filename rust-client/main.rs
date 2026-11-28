@@ -17,6 +17,7 @@ mod packet;
 mod peer_cache;
 mod profiles;
 mod protocol;
+mod quic_sni;
 mod repair;
 mod session;
 mod sni;

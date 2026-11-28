@@ -653,7 +653,7 @@ impl Dispatcher {
 
     #[cfg(test)]
     pub(crate) fn observe_routing_test_packet(&self, packet: &PacketBuf) {
-        self.inspect_domain_routing(packet);
+        self.inspect_domain_routing(packet, true);
     }
 
     #[cfg(all(test, unix))]
@@ -965,7 +965,7 @@ impl Dispatcher {
 
     pub fn return_packet(&self, mut packet: PacketBuf) {
         strip_legacy_downlink_prefix(&mut packet);
-        self.inspect_domain_routing(&packet);
+        self.inspect_domain_routing(&packet, false);
         self.push_inbound(packet);
     }
 
@@ -1451,7 +1451,7 @@ impl Dispatcher {
     }
 
     #[inline(always)]
-    fn inspect_domain_routing(&self, packet: &PacketBuf) {
+    fn inspect_domain_routing(&self, packet: &PacketBuf, uplink: bool) {
         let origin = self.dns_domain_map.routing_origin(&self.domain_routing);
         let config = &origin.config;
         #[cfg(test)]
@@ -1506,6 +1506,35 @@ impl Dispatcher {
                 && !known
             {
                 crate::log_error!("[SNI-РОУТИНГ] Прямой домен: {sni} -> {ip}");
+            }
+        }
+        // QUIC: домен есть только в первом Initial. Разбор идёт до try_handle,
+        // поэтому тот же пакет уже получает верный вердикт.
+        if uplink
+            && config.enabled
+            && let Some(dst) = crate::sni::extract_dst_addr(slice)
+            && dst.port() == 443
+            && is_public_destination(&dst.ip())
+            && self.dns_domain_map.get(&dst.ip()).is_none()
+            && let Some((sni, ip)) = crate::quic_sni::sni_from_ip_packet(slice)
+        {
+            let direct = crate::sni::is_direct_domain_mode(
+                &sni,
+                config.is_whitelist,
+                &config.direct_domains,
+            );
+            let known = self.direct_ips.load().contains(&ip);
+            if self.dns_domain_map.publish_routing_learning(
+                &self.domain_routing,
+                &self.direct_ips,
+                &origin,
+                &sni,
+                &[ip],
+                direct,
+            ) && direct
+                && !known
+            {
+                crate::log_error!("[QUIC-РОУТИНГ] Прямой домен: {sni} -> {ip}");
             }
         }
     }
@@ -1608,7 +1637,7 @@ impl Dispatcher {
     }
 
     pub async fn dispatch(&self, packet: PacketBuf) {
-        self.inspect_domain_routing(&packet);
+        self.inspect_domain_routing(&packet, true);
         if let Some(relay) = &self.direct_relay
             && relay.try_handle(&packet).await
         {
@@ -1995,6 +2024,36 @@ async fn bind_udp(address: &str) -> Result<UdpSocket> {
         }
     }
     UdpSocket::bind("127.0.0.1:0").await.map_err(Into::into)
+}
+
+/// Адрес, для которого имеет смысл разбирать QUIC: не локальный и не TUN.
+fn is_public_destination(ip: &std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || (octets[0] == 100 && (octets[1] & 0xc0) == 64)
+                || (octets[0] == 198 && (octets[1] & 0xfe) == 18)
+                || octets[0] == 0
+                || octets[0] >= 240
+                || (octets[0] == 192 && octets[1] == 0 && octets[2] == 2)
+                || (octets[0] == 198 && octets[1] == 51 && octets[2] == 100)
+                || (octets[0] == 203 && octets[1] == 0 && octets[2] == 113))
+        }
+        IpAddr::V6(v6) => {
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6.is_multicast())
+        }
+    }
 }
 
 #[cfg(test)]

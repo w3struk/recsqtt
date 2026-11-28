@@ -882,10 +882,18 @@ impl DirectRelay {
             #[cfg(test)]
             self.udp_route_checkpoint(UdpRouteCheckpointStage::Snapshot)
                 .await;
-            let direct = if let Some(verdict) = cached {
-                matches!(verdict, crate::sni::RouteVerdict::Direct)
-            } else {
-                self.packet_is_direct(&snapshot.origin, &dst_ip)
+            let direct = match cached {
+                Some(crate::sni::RouteVerdict::Direct) => true,
+                // Домен мог быть выучен после первого пакета (QUIC Initial):
+                // если карта теперь знает адрес, вердикт пересчитываем и
+                // перезаписываем кэш ниже.
+                Some(crate::sni::RouteVerdict::Tunnel)
+                    if self.dns_domain_map.get(&dst_ip).is_some() =>
+                {
+                    self.packet_is_direct(&snapshot.origin, &dst_ip)
+                }
+                Some(crate::sni::RouteVerdict::Tunnel) => false,
+                None => self.packet_is_direct(&snapshot.origin, &dst_ip),
             };
             #[cfg(test)]
             self.udp_route_checkpoint(UdpRouteCheckpointStage::Verdict)
@@ -898,7 +906,8 @@ impl DirectRelay {
                 if !self.udp_snapshot_is_current(*epoch, &cache, &snapshot) {
                     return false;
                 }
-                if cached.is_none() {
+                let refreshed = matches!(cached, Some(crate::sni::RouteVerdict::Tunnel)) && direct;
+                if cached.is_none() || refreshed {
                     if cache
                         .routing_config
                         .as_ref()
@@ -1933,9 +1942,13 @@ mod tests {
     }
 
     async fn learned_fixture() -> LearnedFixture {
-        let routing = Arc::new(ArcSwap::from_pointee(
-            crate::dispatcher::DomainRoutingConfig::default(),
-        ));
+        learned_fixture_with(crate::dispatcher::DomainRoutingConfig::default()).await
+    }
+
+    async fn learned_fixture_with(
+        config: crate::dispatcher::DomainRoutingConfig,
+    ) -> LearnedFixture {
+        let routing = Arc::new(ArcSwap::from_pointee(config));
         let ips = Arc::new(ArcSwap::from_pointee(std::collections::HashSet::new()));
         let dns = Arc::new(crate::sni::DnsDomainMap::default());
         let pool = PacketPool::new(64);
@@ -2820,6 +2833,84 @@ mod tests {
             fixture.relay.dns_domain_map.get(&first).as_deref(),
             Some(LEARNED_A)
         );
+    }
+
+    #[tokio::test]
+    async fn udp_verdict_cache_upgrades_after_domain_learning() {
+        let fixture = learned_fixture_with(crate::dispatcher::DomainRoutingConfig {
+            enabled: true,
+            is_whitelist: false,
+            direct_domains: vec!["example.com".to_owned()].into(),
+            ..Default::default()
+        })
+        .await;
+        let src: SocketAddr = "10.66.67.2:50000".parse().unwrap();
+        let dst: SocketAddr = "203.0.113.1:443".parse().unwrap();
+        let raw = build_udp_packet(src, dst, b"quic-ish").unwrap();
+        let packet = learned_packet(&fixture.pool, &raw);
+
+        assert!(
+            !fixture.relay.try_handle(&packet).await,
+            "без домена поток уходит в туннель"
+        );
+        fixture
+            .relay
+            .dns_domain_map
+            .insert(dst.ip(), "example.com".to_owned());
+
+        assert!(
+            fixture.relay.try_handle(&packet).await,
+            "после обучения кэш обязан пересчитать вердикт"
+        );
+        let mut buffer = [0u8; 64];
+        let received = tokio::time::timeout(
+            Duration::from_secs(1),
+            fixture.observer.recv_from(&mut buffer),
+        )
+        .await;
+        assert!(received.is_ok(), "поток должен уйти напрямую");
+    }
+
+    #[tokio::test]
+    async fn quic_initial_learns_domain_and_routes_the_same_packet_direct() {
+        let fixture = learned_fixture_with(crate::dispatcher::DomainRoutingConfig {
+            enabled: true,
+            is_whitelist: false,
+            direct_domains: vec!["example.com".to_owned()].into(),
+            ..Default::default()
+        })
+        .await;
+        let datagram = crate::quic_sni::rfc9001_client_initial();
+        let raw = build_udp_packet(
+            "10.66.67.2:50000".parse().unwrap(),
+            "1.1.1.1:443".parse().unwrap(),
+            &datagram,
+        )
+        .unwrap();
+        let packet = learned_packet(&fixture.pool, &raw);
+
+        fixture.dispatcher.observe_routing_test_packet(&packet);
+
+        let ip: IpAddr = "1.1.1.1".parse().unwrap();
+        assert_eq!(
+            fixture.relay.dns_domain_map.get(&ip).as_deref(),
+            Some("example.com"),
+            "SNI из QUIC Initial должен выучить пару"
+        );
+        assert!(
+            fixture.relay.is_direct_ip(&ip),
+            "домен из прямого списка должен стать direct"
+        );
+
+        // Тот же пакет, без повторного разбора, обязан уйти в прямой путь.
+        assert!(fixture.relay.try_handle(&packet).await);
+        let mut buffer = [0u8; 2048];
+        let received = tokio::time::timeout(
+            Duration::from_secs(1),
+            fixture.observer.recv_from(&mut buffer),
+        )
+        .await;
+        assert!(received.is_ok(), "QUIC-пакет должен уйти напрямую");
     }
 
     #[tokio::test]
