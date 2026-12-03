@@ -1,4 +1,3 @@
-use crate::model;
 use crate::web_panel::*;
 use axum::Json;
 use axum::extract::State;
@@ -117,11 +116,14 @@ pub(crate) fn make_client_link(
     host: &str,
     port: u16,
     password: &str,
-    vk_hashes: &str,
-    vk_token: bool,
     shared_token: &str,
     shared_user_id: &str,
-) -> String {
+) -> Result<String, &'static str> {
+    // A link without a VK token is a dead end: the client has nothing to
+    // authenticate the calls with, so there is no "direct mode" to fall back to.
+    if shared_token.is_empty() {
+        return Err(VK_TOKEN_MISSING);
+    }
     let mut payload = format!(
         "connect?v=2&host={}&peer={}",
         url_encode(host),
@@ -131,51 +133,30 @@ pub(crate) fn make_client_link(
         payload.push_str("&password=");
         payload.push_str(&url_encode(password));
     }
-    let hashes: Vec<&str> = vk_hashes
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if !hashes.is_empty() {
-        payload.push_str("&hashes=");
-        payload.push_str(
-            &hashes
-                .iter()
-                .map(|h| url_encode(h))
-                .collect::<Vec<_>>()
-                .join("+"),
-        );
-    } else if vk_token && !shared_token.is_empty() {
-        payload.push_str("&token=");
-        payload.push_str(&url_encode(shared_token));
-        // `user_id` only ever accompanies `token`; an empty id is a degradation
-        // (the client falls back to the token fingerprint), not an error.
-        if !shared_user_id.is_empty() {
-            payload.push_str("&user_id=");
-            payload.push_str(&url_encode(shared_user_id));
-        }
+    payload.push_str("&token=");
+    payload.push_str(&url_encode(shared_token));
+    // `user_id` only ever accompanies `token`; an empty id is a degradation
+    // (the client falls back to the token fingerprint), not an error.
+    if !shared_user_id.is_empty() {
+        payload.push_str("&user_id=");
+        payload.push_str(&url_encode(shared_user_id));
     }
-    encrypt_csqtt_link(&payload)
+    Ok(encrypt_csqtt_link(&payload))
 }
 
+/// The link for a stored `PasswordEntry`, built from the effective credentials
+/// its group resolves to. The entry no longer carries a per-client VK switch, so
+/// this is the same rule as `make_client_link`; the separate name stays for the
+/// call sites that already hold a stored entry.
 #[inline]
 pub(crate) fn make_entry_link(
     host: &str,
     port: u16,
     password: &str,
-    entry: &model::PasswordEntry,
     shared_token: &str,
     shared_user_id: &str,
-) -> String {
-    make_client_link(
-        host,
-        port,
-        password,
-        &entry.vk_hashes,
-        entry.vk_token_enabled,
-        shared_token,
-        shared_user_id,
-    )
+) -> Result<String, &'static str> {
+    make_client_link(host, port, password, shared_token, shared_user_id)
 }
 
 #[derive(Serialize)]
@@ -183,6 +164,7 @@ pub(crate) struct ClientLinkItem {
     pub(crate) name: String,
     pub(crate) password: String,
     pub(crate) link: String,
+    pub(crate) link_error: String,
     pub(crate) expires: i64,
     pub(crate) peer_port: u16,
     pub(crate) group_id: String,
@@ -207,17 +189,21 @@ pub(crate) async fn api_links_get(
             };
             let (effective_token, effective_user_id) =
                 effective_vk_credentials(&entry.group_id, &db);
+            let (link, link_error) = match make_entry_link(
+                &host,
+                client_peer_port,
+                password,
+                effective_token,
+                effective_user_id,
+            ) {
+                Ok(link) => (link, String::new()),
+                Err(message) => (String::new(), message.to_owned()),
+            };
             ClientLinkItem {
                 name: entry.name.clone(),
                 password: password.clone(),
-                link: make_entry_link(
-                    &host,
-                    client_peer_port,
-                    password,
-                    entry,
-                    effective_token,
-                    effective_user_id,
-                ),
+                link,
+                link_error,
                 expires: entry.expires_at,
                 peer_port: client_peer_port,
                 group_id: entry.group_id.clone(),
@@ -234,12 +220,11 @@ pub(crate) struct BatchVkRequest {
     pub(crate) vk_token: Option<String>,
     #[serde(default)]
     pub(crate) vk_token_user_id: Option<String>,
-    #[serde(default)]
-    pub(crate) vk_hashes: Option<String>,
-    #[serde(default)]
-    pub(crate) apply_to_all_clients: Option<bool>,
 }
 
+/// Sets the install-wide VK credentials. There is no per-client switch and no
+/// propagation step: every link resolves the token from its group, else from
+/// here, so one write is all this endpoint has to do.
 pub(crate) async fn api_links_batch_vk(
     State(state): State<WebState>,
     Json(request): Json<BatchVkRequest>,
@@ -258,15 +243,6 @@ pub(crate) async fn api_links_batch_vk(
         },
         None => None,
     };
-    let hashes = match request.vk_hashes {
-        Some(h) => match normalize_vk_hashes(&h) {
-            Ok(v) => Some(v),
-            Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
-        },
-        None => None,
-    };
-    let apply_all = request.apply_to_all_clients.unwrap_or(true);
-    let mut updated_count = 0usize;
     let revision = {
         let mut db = state.app.db.write().await;
         if let Some(ref t) = token {
@@ -275,29 +251,11 @@ pub(crate) async fn api_links_batch_vk(
         if let Some(user_id) = token_user_id {
             db.vk_access_token_user_id = user_id.unwrap_or_default();
         }
-        if let Some(ref h) = hashes {
-            db.vk_hashes = h.clone();
-        }
-        if apply_all {
-            for entry in db.passwords.values_mut() {
-                if let Some(ref h) = hashes {
-                    entry.vk_hashes = h.clone();
-                }
-                if let Some(ref t) = token {
-                    entry.vk_token_enabled = !t.is_empty();
-                }
-                updated_count += 1;
-            }
-        }
         state.app.db_persistence.submit(db.clone())
     };
     if let Err(response) = wait_for_persistence(&state, revision).await {
         return response;
     }
     let _ = refresh_credentials_report(&state).await;
-    Json(serde_json::json!({
-        "ok": true,
-        "updated_clients": updated_count
-    }))
-    .into_response()
+    Json(serde_json::json!({ "ok": true })).into_response()
 }

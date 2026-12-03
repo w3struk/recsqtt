@@ -65,16 +65,9 @@ private val VK_PROBE_URLS = listOf(
 private data class ResolvedVkHashes(
     val value: String,
     val allowWorkerRedistribution: Boolean,
-    val mode: String = CsqttConstants.VkAutoHash.MODE_MANUAL,
+    val mode: String = CsqttConstants.VkAutoHash.MODE_AUTO_API,
     val accessToken: String = "",
 )
-
-/**
- * Сколько живых хешей несёт строка — та же планка длины, что у `ConnectionSource`.
- * Нужно только для сообщения политики кредов: считать ли у пользователя ручной путь.
- */
-private fun countVkHashes(raw: String): Int =
-    raw.split(Regex("[,\\s\\n]+")).count { it.trim().length >= 16 }
 
 class TunnelService : Service() {
     private sealed interface PrepareResult {
@@ -83,7 +76,7 @@ class TunnelService : Service() {
         /** Сеть не дождались / автопауза: процесс не трогаем, повтор решит обычный путь. */
         data object Transient : PrepareResult
 
-        /** Ссылка, креды или хеши не годятся: туннель останавливается. */
+        /** Ссылка или креды не годятся: туннель останавливается. */
         data object Fatal : PrepareResult
 
         /** Подготовка устарела (новый старт/переключение): молча выходим, ничего не трогая. */
@@ -219,25 +212,14 @@ class TunnelService : Service() {
                         }
 
                         val requestedWorkers = intent.getIntExtra("workers_per_hash", 18)
-                        val requestedVkAuthMode = sanitizeVkAuthMode(intent.getStringExtra("vk_auth_mode"))
-                        val intentHashes = intent.getStringExtra("vk_hashes") ?: ""
-                        val hashesFromLink = intent.getBooleanExtra("vk_hashes_from_link", false)
+                        val vkAuthMode = sanitizeVkAuthMode(intent.getStringExtra("vk_auth_mode"))
                         val configuredHashMode = sessionSnapshot.vkHashMode
-                        val vkAuthMode = if (
-                            hashesFromLink && requestedVkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS
-                        ) {
-                            CsqttConstants.VkAuth.MODE_CALLS
-                        } else {
-                            requestedVkAuthMode
-                        }
                         val accountAutoJs = vkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS
                         val maxWorkers = CsqttConstants.Tunnel.MAX_WORKERS
                         val workersPerHash = WorkerCountPolicy.normalize(requestedWorkers, maximum = maxWorkers)
                         TunnelManager.isLoggingEnabled = store.participantShowLogs.first()
                         if (accountAutoJs) {
                             store.profile.saveVkAuthMode(sessionProfile, CsqttConstants.VkAuth.MODE_AUTO_JS)
-                        } else if (hashesFromLink && requestedVkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS) {
-                            store.profile.saveVkAuthMode(sessionProfile, CsqttConstants.VkAuth.MODE_CALLS)
                         }
                         val credentialBlocker = VkCredentialStartPolicy.blockedReason(
                             hashMode = configuredHashMode,
@@ -262,22 +244,17 @@ class TunnelService : Service() {
                             return@launch
                         }
                         if (!isCurrentStart(requestGeneration)) return@launch
-                        val resolvedHashes = if (hashesFromLink && !accountAutoJs) {
-                            ResolvedVkHashes(intentHashes, false)
-                        } else {
-                            resolveAutoHashes(
-                                store,
-                                intentHashes,
-                                workersPerHash,
-                                profile = sessionProfile,
-                                configuredHashMode = configuredHashMode,
-                                forcedMode = if (accountAutoJs) {
-                                    CsqttConstants.VkAutoHash.MODE_AUTO_JS
-                                } else {
-                                    null
-                                },
-                            )
-                        }
+                        val resolvedHashes = resolveAutoHashes(
+                            store,
+                            workersPerHash,
+                            profile = sessionProfile,
+                            configuredHashMode = configuredHashMode,
+                            forcedMode = if (accountAutoJs) {
+                                CsqttConstants.VkAutoHash.MODE_AUTO_JS
+                            } else {
+                                null
+                            },
+                        )
                         if (resolvedHashes == null) {
                             TunnelManager.starting.value = false
                             TunnelManager.updateLog(
@@ -476,13 +453,7 @@ class TunnelService : Service() {
         val genId = store.reserveConnectionGeneration()
         val salt = newTunnelSessionId()
         val requestedVkAuthMode = sanitizeVkAuthMode(snapshot.vkAuthMode)
-        val vkAuthMode = if (
-            source.hashesFromLink && requestedVkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS
-        ) {
-            CsqttConstants.VkAuth.MODE_CALLS
-        } else {
-            requestedVkAuthMode
-        }
+        val vkAuthMode = requestedVkAuthMode
         val accountAutoJs = vkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS
         val workersPerHash = WorkerCountPolicy.normalize(snapshot.workersPerHash)
         val configuredHashMode = snapshot.vkHashMode
@@ -509,24 +480,17 @@ class TunnelService : Service() {
         // остановить: без этой проверки мы выпустили бы звонки VK и потратили
         // generation для старта, который уже никто не ждёт.
         if (!isCurrent()) return PrepareResult.Stale
-        // null здесь не выходим сразу: пустой хеш доходит до проверки ниже и даёт тот же
-        // connection_credentials_error, что и раньше.
-        val resolvedHashes = if (source.hashesFromLink && !accountAutoJs) {
-            ResolvedVkHashes(source.hashes, false)
-        } else {
-            resolveAutoHashes(
-                store,
-                source.hashes,
-                workersPerHash,
-                profile = profile,
-                configuredHashMode = configuredHashMode,
-                forcedMode = if (accountAutoJs) {
-                    CsqttConstants.VkAutoHash.MODE_AUTO_JS
-                } else {
-                    null
-                },
-            )
-        }
+        val resolvedHashes = resolveAutoHashes(
+            store,
+            workersPerHash,
+            profile = profile,
+            configuredHashMode = configuredHashMode,
+            forcedMode = if (accountAutoJs) {
+                CsqttConstants.VkAutoHash.MODE_AUTO_JS
+            } else {
+                null
+            },
+        )
         val params = TunnelParams(
             peer = source.peer,
             vkHashes = resolvedHashes?.value ?: "",
@@ -546,7 +510,7 @@ class TunnelService : Service() {
             generationId = genId,
             sessionSalt = salt,
             allowHashRedistribution = resolvedHashes?.allowWorkerRedistribution == true,
-            vkHashMode = resolvedHashes?.mode ?: CsqttConstants.VkAutoHash.MODE_MANUAL,
+            vkHashMode = resolvedHashes?.mode ?: CsqttConstants.VkAutoHash.MODE_AUTO_API,
             vkAccessToken = resolvedHashes?.accessToken.orEmpty(),
         )
         if (
@@ -560,7 +524,7 @@ class TunnelService : Service() {
         }
         TunnelManager.updateLog(
             "connection_credentials_error",
-            "[ПОДКЛЮЧЕНИЕ] В ссылке и настройках нет действующих VK-хэшей или VK-токена.",
+            "[ПОДКЛЮЧЕНИЕ] Не удалось получить VK-токен или создать звонки VK.",
             99,
             true,
         )
@@ -569,7 +533,6 @@ class TunnelService : Service() {
 
     private suspend fun resolveAutoHashes(
         store: SettingsStore,
-        fallbackHashes: String,
         workersPerHash: Int,
         profile: Int,
         configuredHashMode: String,
@@ -606,7 +569,7 @@ class TunnelService : Service() {
                 )
             }
 
-            else -> ResolvedVkHashes(fallbackHashes, false)
+            else -> null
         }
     }
 
@@ -636,9 +599,6 @@ class TunnelService : Service() {
                 val snapshot = store.profile.prepareSnapshot(sessionProfile) ?: return@launch
                 val vkHashMode = snapshot.vkHashMode
                 val source = resolveConnectionSource(store, sessionProfile) ?: return@launch
-                if (vkHashMode == CsqttConstants.VkAutoHash.MODE_MANUAL) {
-                    return@launch
-                }
                 val accountAutoJs = previous.vkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS ||
                     vkHashMode == CsqttConstants.VkAutoHash.MODE_AUTO_JS
                 val workers = WorkerCountPolicy.normalize(
@@ -648,7 +608,6 @@ class TunnelService : Service() {
                 val resolved = when {
                     accountAutoJs -> resolveAutoHashes(
                         store,
-                        fallbackHashes = "",
                         workersPerHash = workers,
                         profile = sessionProfile,
                         configuredHashMode = vkHashMode,
@@ -669,7 +628,7 @@ class TunnelService : Service() {
                                 callStore.update(profile) { current ->
                                     val entry = current.firstOrNull { it.hash == hash }
                                     if (entry == null) {
-                                        // Хеша нет в реестре (manual/auto_js или чужая
+                                        // Хеша нет в реестре (auto_js или чужая
                                         // сессия) — учитывать нечего, оставляем прежний путь.
                                         current
                                     } else {
@@ -741,13 +700,12 @@ class TunnelService : Service() {
                         }
                         resolveAutoHashes(
                             store,
-                            fallbackHashes = source.hashes,
                             workersPerHash = workers,
                             profile = sessionProfile,
                             configuredHashMode = vkHashMode,
                         )
                     }
-                    else -> ResolvedVkHashes(source.hashes, false)
+                    else -> null
                 } ?: return@launch
                 if (resolved.value.isBlank() && resolved.mode != CsqttConstants.VkAutoHash.MODE_AUTO_JS) {
                     launch(Dispatchers.Main) { TunnelManager.stop() }

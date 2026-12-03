@@ -37,8 +37,6 @@ pub struct ClientGroup {
     /// wins — otherwise the owner of the calls would be wrong.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vk_token_user_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vk_hashes: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,17 +86,11 @@ pub struct PasswordEntry {
     #[serde(default, skip_serializing)]
     pub last_online: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
-    pub vk_hash: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub ports: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_deactivated: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub vk_hashes: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub vk_token_enabled: bool,
     pub dtls_port: u16,
     pub wg_port: u16,
     pub local_port: u16,
@@ -254,8 +246,6 @@ pub struct Database {
     /// fingerprint.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub vk_access_token_user_id: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub vk_hashes: String,
     #[serde(default, alias = "slots")]
     pub passwords: BTreeMap<String, PasswordEntry>,
     pub web_sessions: BTreeMap<String, i64>,
@@ -788,12 +778,9 @@ CREATE TABLE IF NOT EXISTS passwords (
     down_bytes     INTEGER NOT NULL DEFAULT 0,
     up_bytes       INTEGER NOT NULL DEFAULT 0,
     last_online    INTEGER NOT NULL DEFAULT 0,
-    vk_hash        TEXT    NOT NULL DEFAULT '',
     ports          TEXT    NOT NULL DEFAULT '',
     is_deactivated INTEGER NOT NULL DEFAULT 0,
     name           TEXT    NOT NULL DEFAULT '',
-    vk_hashes      TEXT    NOT NULL DEFAULT '',
-    vk_token_enabled INTEGER NOT NULL DEFAULT 0,
     dtls_port      INTEGER NOT NULL DEFAULT 0,
     wg_port        INTEGER NOT NULL DEFAULT 0,
     local_port     INTEGER NOT NULL DEFAULT 0,
@@ -821,8 +808,7 @@ CREATE TABLE IF NOT EXISTS client_groups (
     sub_uuid        TEXT NOT NULL DEFAULT '',
     workers         INTEGER,
     vk_token        TEXT,
-    vk_token_user_id TEXT,
-    vk_hashes       TEXT
+    vk_token_user_id TEXT
 );
 CREATE TABLE IF NOT EXISTS routing_rules (
     id                   TEXT PRIMARY KEY,
@@ -931,11 +917,6 @@ fn ensure_client_group_columns(connection: &Connection) -> Result<()> {
             )
             .context("add vk_token_user_id column")?;
     }
-    if !columns.iter().any(|column| column == "vk_hashes") {
-        connection
-            .execute("ALTER TABLE client_groups ADD COLUMN vk_hashes TEXT", [])
-            .context("add vk_hashes column")?;
-    }
     Ok(())
 }
 
@@ -1011,14 +992,6 @@ fn ensure_password_columns(connection: &Connection) -> Result<()> {
             )
             .context("add ip column")?;
     }
-    if !columns.iter().any(|column| column == "vk_token_enabled") {
-        connection
-            .execute(
-                "ALTER TABLE passwords ADD COLUMN vk_token_enabled INTEGER NOT NULL DEFAULT 0",
-                [],
-            )
-            .context("add vk_token_enabled column")?;
-    }
     if !columns.iter().any(|column| column == "group_id") {
         connection
             .execute(
@@ -1091,7 +1064,6 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
             "vk_access_token_user_id",
             db.vk_access_token_user_id.as_str(),
         ),
-        ("vk_hashes", db.vk_hashes.as_str()),
     ] {
         transaction
             .execute(
@@ -1137,16 +1109,15 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
     {
         let mut insert = transaction
             .prepare(
-                "INSERT INTO client_groups (id, name, routing_rule_id, sub_uuid, workers, vk_token, vk_token_user_id, vk_hashes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "INSERT INTO client_groups (id, name, routing_rule_id, sub_uuid, workers, vk_token, vk_token_user_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     routing_rule_id = excluded.routing_rule_id,
                     sub_uuid = excluded.sub_uuid,
                     workers = excluded.workers,
                     vk_token = excluded.vk_token,
-                    vk_token_user_id = excluded.vk_token_user_id,
-                    vk_hashes = excluded.vk_hashes",
+                    vk_token_user_id = excluded.vk_token_user_id",
             )
             .context("prepare client_groups insert")?;
         for group in db.groups.values() {
@@ -1159,7 +1130,6 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
                     group.workers.map(|w| w as i64),
                     group.vk_token.as_deref(),
                     group.vk_token_user_id.as_deref(),
-                    group.vk_hashes.as_deref(),
                 ])
                 .with_context(|| format!("write group {}", group.id))?;
         }
@@ -1221,22 +1191,19 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
             .prepare(
                 "INSERT INTO passwords (
                     password, ip, expires_at, down_bytes, up_bytes,
-                    vk_hash, ports, is_deactivated, name, vk_hashes, vk_token_enabled,
+                    ports, is_deactivated, name,
                     dtls_port, wg_port, local_port, group_id, routing_rule_id, sub_uuid, workers,
                     last_online
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                 ON CONFLICT(password) DO UPDATE SET
                     ip = excluded.ip,
                     expires_at = excluded.expires_at,
                     down_bytes = excluded.down_bytes,
                     up_bytes = excluded.up_bytes,
                     last_online = MAX(passwords.last_online, excluded.last_online),
-                    vk_hash = excluded.vk_hash,
                     ports = excluded.ports,
                     is_deactivated = excluded.is_deactivated,
                     name = excluded.name,
-                    vk_hashes = excluded.vk_hashes,
-                    vk_token_enabled = excluded.vk_token_enabled,
                     dtls_port = excluded.dtls_port,
                     wg_port = excluded.wg_port,
                     local_port = excluded.local_port,
@@ -1254,12 +1221,9 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
                     entry.expires_at,
                     entry.down_bytes,
                     entry.up_bytes,
-                    entry.vk_hash,
                     entry.ports,
                     i64::from(entry.is_deactivated),
                     entry.name,
-                    entry.vk_hashes,
-                    i64::from(entry.vk_token_enabled),
                     entry.dtls_port,
                     entry.wg_port,
                     entry.local_port,
@@ -1349,7 +1313,6 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
                 "bot_token" => db.bot_token = value,
                 "vk_access_token" => db.vk_access_token = value,
                 "vk_access_token_user_id" => db.vk_access_token_user_id = value,
-                "vk_hashes" => db.vk_hashes = value,
                 "logging_active" => db.logging_active = Some(value == "1"),
                 _ => {}
             }
@@ -1359,7 +1322,7 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
         let mut select = connection
             .prepare(
                 "SELECT password, ip, expires_at, down_bytes, up_bytes,
-                        vk_hash, ports, is_deactivated, name, vk_hashes, vk_token_enabled,
+                        ports, is_deactivated, name,
                         dtls_port, wg_port, local_port, group_id, routing_rule_id, sub_uuid, workers,
                         last_online
                  FROM passwords",
@@ -1369,9 +1332,9 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
         while let Some(row) = rows.next()? {
             let password: String = row.get(0).context("read password key")?;
             let ip: String = row.get(1).unwrap_or_default();
-            let sub_uuid: String = row.get(16).unwrap_or_default();
+            let sub_uuid: String = row.get(13).unwrap_or_default();
             let workers: Option<u32> = row
-                .get::<_, Option<i64>>(17)
+                .get::<_, Option<i64>>(14)
                 .ok()
                 .flatten()
                 .and_then(|w| (3..=100).contains(&w).then_some(w as u32));
@@ -1380,24 +1343,18 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
                 expires_at: row.get(2).context("read password expires_at")?,
                 down_bytes: row.get(3).context("read password down_bytes")?,
                 up_bytes: row.get(4).context("read password up_bytes")?,
-                last_online: row.get::<_, i64>(18).unwrap_or(0),
-                vk_hash: row.get(5).context("read password vk_hash")?,
-                ports: row.get(6).context("read password ports")?,
+                last_online: row.get::<_, i64>(15).unwrap_or(0),
+                ports: row.get(5).context("read password ports")?,
                 is_deactivated: row
-                    .get::<_, i64>(7)
+                    .get::<_, i64>(6)
                     .context("read password is_deactivated")?
                     != 0,
-                name: row.get(8).context("read password name")?,
-                vk_hashes: row.get(9).context("read password vk_hashes")?,
-                vk_token_enabled: row
-                    .get::<_, i64>(10)
-                    .context("read password vk_token_enabled")?
-                    != 0,
-                dtls_port: row.get(11).context("read password dtls_port")?,
-                wg_port: row.get(12).context("read password wg_port")?,
-                local_port: row.get(13).context("read password local_port")?,
-                group_id: row.get(14).unwrap_or_default(),
-                routing_rule_id: row.get(15).unwrap_or_default(),
+                name: row.get(7).context("read password name")?,
+                dtls_port: row.get(8).context("read password dtls_port")?,
+                wg_port: row.get(9).context("read password wg_port")?,
+                local_port: row.get(10).context("read password local_port")?,
+                group_id: row.get(11).unwrap_or_default(),
+                routing_rule_id: row.get(12).unwrap_or_default(),
                 sub_uuid,
                 workers,
             };
@@ -1423,7 +1380,7 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
     }
     {
         let mut select = connection
-            .prepare("SELECT id, name, routing_rule_id, sub_uuid, workers, vk_token, vk_token_user_id, vk_hashes FROM client_groups")
+            .prepare("SELECT id, name, routing_rule_id, sub_uuid, workers, vk_token, vk_token_user_id FROM client_groups")
             .context("prepare client_groups select")?;
         let mut rows = select.query([]).context("read client_groups")?;
         while let Some(row) = rows.next()? {
@@ -1441,7 +1398,6 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
                 .and_then(|w| (3..=100).contains(&w).then_some(w as u32));
             let vk_token: Option<String> = row.get(5).ok().flatten();
             let vk_token_user_id: Option<String> = row.get(6).ok().flatten();
-            let vk_hashes: Option<String> = row.get(7).ok().flatten();
             db.groups.insert(
                 id.clone(),
                 ClientGroup {
@@ -1452,7 +1408,6 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
                     workers,
                     vk_token,
                     vk_token_user_id,
-                    vk_hashes,
                 },
             );
         }
@@ -2081,7 +2036,7 @@ mod tests {
     }
 
     #[test]
-    fn vk_token_settings_and_access_flag_survive_database_restart() {
+    fn vk_access_token_and_clients_survive_database_restart() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -2094,7 +2049,7 @@ mod tests {
         database.passwords.insert(
             "client-password1".to_owned(),
             PasswordEntry {
-                vk_token_enabled: true,
+                name: "client".to_owned(),
                 ..PasswordEntry::default()
             },
         );
@@ -2103,7 +2058,7 @@ mod tests {
         let restored = load_database(&directory).expect("load database");
 
         assert_eq!(restored.vk_access_token, "vk1.shared-token");
-        assert!(restored.passwords["client-password1"].vk_token_enabled);
+        assert_eq!(restored.passwords["client-password1"].name, "client");
         let _ = std::fs::remove_dir_all(directory);
     }
 
@@ -2420,7 +2375,6 @@ mod tests {
                 workers: Some(99),
                 vk_token: Some("vk1.a.group_custom_token".to_string()),
                 vk_token_user_id: Some("100200300".to_string()),
-                vk_hashes: Some("group_hash_1,group_hash_2".to_string()),
                 routing_rule_id: String::new(),
             },
         );
@@ -2438,10 +2392,6 @@ mod tests {
         assert_eq!(
             restored_group.vk_token_user_id.as_deref(),
             Some("100200300")
-        );
-        assert_eq!(
-            restored_group.vk_hashes.as_deref(),
-            Some("group_hash_1,group_hash_2")
         );
         let _ = std::fs::remove_dir_all(directory);
     }

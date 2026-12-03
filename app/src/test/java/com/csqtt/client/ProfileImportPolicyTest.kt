@@ -69,7 +69,6 @@ class ProfileImportPolicyTest {
                 token = "token",
                 userId = "42",
                 sanitizedLink = "csqtt://clean",
-                wipesStoredCredentials = false,
             ),
         )
         assertEquals("csqtt://clean", withToken.link)
@@ -82,7 +81,6 @@ class ProfileImportPolicyTest {
                 token = "",
                 userId = "",
                 sanitizedLink = "csqtt://clean",
-                wipesStoredCredentials = true,
             ),
         )
         assertNull(withoutToken.credentials)

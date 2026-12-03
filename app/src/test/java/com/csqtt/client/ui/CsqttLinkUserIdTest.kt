@@ -60,7 +60,7 @@ class CsqttLinkUserIdTest {
     }
 
     @Test
-    fun hashesAndTokenStayMutuallyExclusive() {
+    fun hashesParameterIsRejected() {
         val link = parseCsqttLink(
             enc("connect?v=2&host=vps.example&peer=46000&password=secret&hashes=abcdefghijklmnop&token=vk1.aBc&user_id=123456"),
         )
@@ -95,7 +95,6 @@ class CsqttLinkUserIdTest {
             host = "203.0.113.7",
             peer = 46000,
             password = "SecretPass123456",
-            hashes = listOf("abcdefghijklmnop1"),
             token = "",
             userId = "",
         )
@@ -103,13 +102,13 @@ class CsqttLinkUserIdTest {
         requireNotNull(plain)
         assertFalse(plain.contains("token="))
         assertFalse(plain.contains("user_id="))
+        assertFalse(plain.contains("hashes="))
 
         val link = parseCsqttLink(sanitized)
         requireNotNull(link)
         assertEquals("203.0.113.7", link.host)
         assertEquals(46000, link.port)
         assertEquals("SecretPass123456", link.password)
-        assertEquals(listOf("abcdefghijklmnop1"), link.hashes)
         assertEquals("", link.vkAccessToken)
         assertEquals("", link.userId)
     }

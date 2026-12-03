@@ -23,7 +23,6 @@ class CsqttLinkTest {
         assertEquals("203.0.113.7", link.host)
         assertEquals(46000, link.port)
         assertEquals("p@ss", link.password)
-        assertEquals(emptyList<String>(), link.hashes)
     }
 
     @Test
@@ -33,17 +32,16 @@ class CsqttLinkTest {
         assertEquals("203.0.113.88", link.host)
         assertEquals(46000, link.port)
         assertEquals("dummy_secret_pass", link.password)
-        assertEquals(emptyList<String>(), link.hashes)
     }
 
     @Test
-    fun parsesV2WithSixPlusSeparatedHashes() {
+    fun rejectsLinksWithManualHashes() {
         val hashes = (1..6).map { "abcdefghijklmnop$it" }
-        val link = parseCsqttLink(
-            enc("connect?v=2&host=vps.example&peer=46000&password=secret&hashes=${hashes.joinToString("+")}"),
+        assertNull(
+            parseCsqttLink(
+                enc("connect?v=2&host=vps.example&peer=46000&password=secret&hashes=${hashes.joinToString("+")}"),
+            ),
         )
-        requireNotNull(link)
-        assertEquals(hashes, link.hashes)
     }
 
     @Test
@@ -53,27 +51,16 @@ class CsqttLinkTest {
         )
         requireNotNull(link)
         assertEquals("vk1.aBc-_+9", link.vkAccessToken)
-        assertEquals(emptyList<String>(), link.hashes)
-    }
-
-    @Test
-    fun preservesEncodedPlusInsideHash() {
-        val link = parseCsqttLink(
-            enc("connect?v=2&host=vps.example&peer=46000&password=secret&hashes=abcdefghijklmno%2Bp"),
-        )
-        requireNotNull(link)
-        assertEquals(listOf("abcdefghijklmno+p"), link.hashes)
     }
 
     @Test
     fun formatsAndParsesCleanV2LinkWithPassword() {
-        val formatted = formatCsqttLink("203.0.113.7", 46000, "SecretPass123456", listOf("abcdefghijklmnop1"))
+        val formatted = formatCsqttLink("203.0.113.7", 46000, "SecretPass123456")
         val link = parseCsqttLink(formatted)
         requireNotNull(link)
         assertEquals("203.0.113.7", link.host)
         assertEquals(46000, link.port)
         assertEquals("SecretPass123456", link.password)
-        assertEquals(listOf("abcdefghijklmnop1"), link.hashes)
     }
 
     @Test
@@ -195,16 +182,6 @@ class CsqttLinkTest {
         assertEquals("203.0.113.7", link.host)
         assertEquals(46000, link.port)
         assertEquals("", link.password)
-    }
-
-    @Test
-    fun parsesV2WithHashesWithoutPassword() {
-        val link = parseCsqttLink(enc("connect?v=2&host=203.0.113.7&peer=46000&hashes=abcdefghijklmnop1"))
-        requireNotNull(link)
-        assertEquals("203.0.113.7", link.host)
-        assertEquals(46000, link.port)
-        assertEquals("", link.password)
-        assertEquals(listOf("abcdefghijklmnop1"), link.hashes)
     }
 
     @Test

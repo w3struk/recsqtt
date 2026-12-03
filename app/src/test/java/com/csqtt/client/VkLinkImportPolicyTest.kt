@@ -20,7 +20,6 @@ class VkLinkImportPolicyTest {
 
         assertEquals("vk1.aBc", decision.token)
         assertEquals("123456", decision.userId)
-        assertFalse(decision.wipesStoredCredentials)
 
         val plain = decryptCsqttPayload(decision.sanitizedLink.removePrefix("csqtt://"))
         requireNotNull(plain)
@@ -36,23 +35,16 @@ class VkLinkImportPolicyTest {
     }
 
     @Test
-    fun decideWithHashesKeepsHashesInSanitizedLink() {
+    fun decideRejectsLinkWithManualHashes() {
         val raw = enc("connect?v=2&host=203.0.113.7&peer=46000&hashes=abcdefghijklmnop1")
-        val decision = requireNotNull(VkLinkImportPolicy.decide(raw))
-
-        assertTrue(decision.wipesStoredCredentials)
-        assertEquals("", decision.token)
-        assertEquals("", decision.userId)
-        val sanitized = requireNotNull(parseCsqttLink(decision.sanitizedLink))
-        assertEquals(listOf("abcdefghijklmnop1"), sanitized.hashes)
+        assertNull(VkLinkImportPolicy.decide(raw))
     }
 
     @Test
-    fun decideWithoutTokenWipesStoredCredentials() {
+    fun decideWithoutTokenKeepsStoredCredentials() {
         val raw = enc("connect?v=2&host=203.0.113.7&peer=46000&password=secret")
         val decision = requireNotNull(VkLinkImportPolicy.decide(raw))
 
-        assertTrue(decision.wipesStoredCredentials)
         assertEquals("", decision.token)
         assertEquals("", decision.userId)
         assertEquals(raw.trim(), decision.sanitizedLink)
@@ -70,7 +62,6 @@ class VkLinkImportPolicyTest {
         val first = requireNotNull(VkLinkImportPolicy.migration(stored))
         assertEquals("vk1.aBc", first.token)
         assertEquals("123456", first.userId)
-        assertFalse(first.wipesStoredCredentials)
 
         // После перезаписи в ссылке нет токена — повторная миграция ничего не делает.
         assertNull(VkLinkImportPolicy.migration(first.sanitizedLink))
@@ -79,7 +70,7 @@ class VkLinkImportPolicyTest {
 
     @Test
     fun migrationIgnoresLinkWithoutToken() {
-        val stored = enc("connect?v=2&host=203.0.113.7&peer=46000&hashes=abcdefghijklmnop1")
+        val stored = enc("connect?v=2&host=203.0.113.7&peer=46000")
         assertNull(VkLinkImportPolicy.migration(stored))
     }
 

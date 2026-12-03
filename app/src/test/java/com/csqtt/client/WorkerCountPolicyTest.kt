@@ -30,37 +30,6 @@ class WorkerCountPolicyTest {
     }
 
     @Test
-    fun participantCapacityComesFromLinkBeforeLocalProfileState() {
-        assertEquals(
-            100,
-            WorkerCountPolicy.maximumForSources(
-                linkMode = true,
-                linkHashCount = 4,
-                autoHashMode = false,
-                manualHashCount = 0,
-            ),
-        )
-        assertEquals(
-            100,
-            WorkerCountPolicy.maximumForSources(
-                linkMode = false,
-                linkHashCount = 4,
-                autoHashMode = false,
-                manualHashCount = 1,
-            ),
-        )
-        assertEquals(
-            100,
-            WorkerCountPolicy.maximumForSources(
-                linkMode = false,
-                linkHashCount = 0,
-                autoHashMode = true,
-                manualHashCount = 1,
-            ),
-        )
-    }
-
-    @Test
     fun invalidPersistedCountsAreBoundedAndNeverCreatePartialCredentialGroup() {
         for (requested in -1_000..1_000) {
             val normalized = WorkerCountPolicy.normalize(requested)
@@ -143,7 +112,7 @@ class WorkerCountPolicyTest {
     }
 
     @Test
-    fun manualHashesSupportFullWorkerRangeUpToMaxWorkers() {
+    fun hashValuesSupportFullWorkerRangeUpToMaxWorkers() {
         assertEquals(
             30,
             WorkerCountPolicy.normalizeForHashValues(

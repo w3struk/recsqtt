@@ -3,7 +3,6 @@
         let savedAutoRestartInterval = 0;
         let sharedVkToken = '';
         let sharedVkUserId = '';
-        let sharedVkHashes = '';
 
         function syncDnsControls() {
             const provider = document.getElementById('dns_provider')?.value;
@@ -36,7 +35,6 @@
                 : 0;
             sharedVkToken = x.vk_token || '';
             sharedVkUserId = x.vk_token_user_id || '';
-            sharedVkHashes = x.vk_hashes || '';
             dnsSelect.value = savedDnsProvider;
             document.getElementById('dns_manual').value = savedManualDns;
             document.getElementById('auto_restart_interval').value = String(savedAutoRestartInterval);

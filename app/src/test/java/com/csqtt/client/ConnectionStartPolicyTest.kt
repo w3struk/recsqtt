@@ -6,76 +6,40 @@ import org.junit.Test
 
 class ConnectionStartPolicyTest {
     @Test
-    fun storedTokenIsReadyForAutoModesWithoutHashes() {
+    fun storedTokenIsReadyForAutoModes() {
         // Токен живёт в хранилище: ссылка его больше не несёт, поэтому готовность
-        // авто-режима считается только по сохранённому токену.
+        // считается только по сохранённому токену.
         assertEquals(
             true,
-            ConnectionStartPolicy.hasReadyVkCredentials(
-                linkHashCount = 0,
-                autoHashMode = true,
-                storedTokenPresent = true,
-                manualHashCount = 0,
-            ),
+            ConnectionStartPolicy.hasReadyVkCredentials(storedTokenPresent = true),
         )
     }
 
     @Test
-    fun autoModeWithoutStoredTokenIsBlocked() {
+    fun missingStoredTokenIsNotReady() {
         assertEquals(
             false,
-            ConnectionStartPolicy.hasReadyVkCredentials(
-                linkHashCount = 0,
-                autoHashMode = true,
-                storedTokenPresent = false,
-                manualHashCount = 0,
-            ),
+            ConnectionStartPolicy.hasReadyVkCredentials(storedTokenPresent = false),
         )
     }
 
     @Test
-    fun participantLinkUsesExplicitlyEnteredHashesWhenLinkHasNoVkCredentials() {
-        assertEquals(
-            true,
-            ConnectionStartPolicy.hasReadyVkCredentials(
-                linkHashCount = 0,
-                autoHashMode = false,
-                storedTokenPresent = false,
-                manualHashCount = 1,
-            ),
-        )
-    }
-
-    @Test
-    fun participantLinkWithoutCredentialsIsBlockedUntilUserEntersThem() {
-        assertEquals(
-            false,
-            ConnectionStartPolicy.hasReadyVkCredentials(
-                linkHashCount = 0,
-                autoHashMode = false,
-                storedTokenPresent = false,
-                manualHashCount = 0,
-            ),
-        )
-    }
-
-    @Test
-    fun `valid link with ready hashes has no blocker`() {
+    fun `valid link with ready credentials has no blocker`() {
         assertNull(
             ConnectionStartPolicy.blocker(
                 linkValid = true,
-                hashesReady = true,
+                credentialsReady = true,
             ),
         )
     }
 
     @Test
-    fun `missing hashes is reported after the link`() {
+    fun `missing credentials are reported after the link`() {
         assertEquals(
-            ConnectionStartBlocker.Hashes,
+            ConnectionStartBlocker.Credentials,
             ConnectionStartPolicy.blocker(
                 linkValid = true,
-                hashesReady = false,
+                credentialsReady = false,
             ),
         )
     }
@@ -86,20 +50,18 @@ class ConnectionStartPolicyTest {
             ConnectionStartBlocker.Link,
             ConnectionStartPolicy.blocker(
                 linkValid = false,
-                hashesReady = true,
+                credentialsReady = true,
             ),
         )
     }
 
     @Test
-    fun `the link is checked before the hashes`() {
-        // Хеши приходят в том числе из ссылки: без ссылки сообщение про хеши
-        // отправляло бы пользователя не туда.
+    fun `the link is checked before the credentials`() {
         assertEquals(
             ConnectionStartBlocker.Link,
             ConnectionStartPolicy.blocker(
                 linkValid = false,
-                hashesReady = false,
+                credentialsReady = false,
             ),
         )
     }

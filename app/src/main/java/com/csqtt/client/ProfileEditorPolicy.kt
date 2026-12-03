@@ -24,13 +24,12 @@ internal object ProfileEditorPolicy {
     fun canSave(link: String): Boolean = VkLinkImportPolicy.decide(link) != null
 
     /**
-     * Панельная ссылка с токеном и без хешей включает авто-режим API: иначе
-     * профиль сохранится в ручном режиме без единого хеша и не подключится.
-     * Это поведение старого импорта, которое не должно теряться в редакторе.
+     * Панельная ссылка с токеном включает авто-режим API: иначе профиль сохранится
+     * без рабочего режима и не подключится. Это поведение старого импорта, которое
+     * не должно теряться в редакторе.
      */
     fun importedLinkModes(draft: ProfileDraft, importedToken: Boolean): ProfileDraft {
         val parsed = parseCsqttLink(draft.link) ?: return draft
-        if (parsed.hashes.isNotEmpty()) return draft
         val hasToken = importedToken || parsed.vkAccessToken.isNotEmpty()
         if (!hasToken) return draft
         if (draft.vkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS) {
@@ -53,7 +52,6 @@ internal object ProfileEditorPolicy {
     ): Boolean {
         if (credentialsChanged) return true
         if (before.link.trim() != after.link.trim()) return true
-        if (before.vkHashes != after.vkHashes) return true
         if (before.vkAuthMode != after.vkAuthMode) return true
         if (before.vkHashMode != after.vkHashMode) return true
         if (before.captchaMode != after.captchaMode) return true

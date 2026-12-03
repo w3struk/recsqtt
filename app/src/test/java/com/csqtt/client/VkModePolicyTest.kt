@@ -5,44 +5,6 @@ import org.junit.Test
 
 class VkModePolicyTest {
     @Test
-    fun manualUnavailableHashIsPersistedAsInvalid() {
-        assertEquals(
-            true,
-            shouldPersistUnavailableVkHash(CsqttConstants.VkAutoHash.MODE_MANUAL, newlyUnavailable = true, code = 9008),
-        )
-        assertEquals(
-            false,
-            shouldPersistUnavailableVkHash(CsqttConstants.VkAutoHash.MODE_MANUAL, newlyUnavailable = false, code = 9008),
-        )
-    }
-
-    @Test
-    fun autoUnavailableHashIsReplacedInsteadOfPersisted() {
-        assertEquals(
-            false,
-            shouldPersistUnavailableVkHash(CsqttConstants.VkAutoHash.MODE_AUTO_API, newlyUnavailable = true, code = 9008),
-        )
-        assertEquals(
-            false,
-            shouldPersistUnavailableVkHash(CsqttConstants.VkAutoHash.MODE_AUTO_JS, newlyUnavailable = true, code = 9008),
-        )
-    }
-
-    @Test
-    fun stallVerdictNeverMarksTheHashInvalid() {
-        // Код 0 — вердикт клиента (застой), а не VK: живой хеш мог просто ждать
-        // медленного пользователя, и такая метка блокировала бы подключение.
-        assertEquals(
-            false,
-            shouldPersistUnavailableVkHash(
-                CsqttConstants.VkAutoHash.MODE_MANUAL,
-                newlyUnavailable = true,
-                code = 0,
-            ),
-        )
-    }
-
-    @Test
     fun autoVkHashSelectsAutoVkWorkMode() {
         assertEquals(
             CsqttConstants.VkAuth.MODE_AUTO_JS,
@@ -60,7 +22,6 @@ class VkModePolicyTest {
             vkHashModeForAuthMode(
                 CsqttConstants.VkAuth.MODE_AUTO_JS,
                 CsqttConstants.VkAutoHash.MODE_AUTO_API,
-                hasVkToken = true,
             ),
         )
     }
@@ -77,49 +38,31 @@ class VkModePolicyTest {
     }
 
     @Test
-    fun autoWorkModeMovesAutoVkHashesToAvailableNonVkMode() {
+    fun autoWorkModeMovesAutoVkHashesToAutoApi() {
         assertEquals(
             CsqttConstants.VkAutoHash.MODE_AUTO_API,
             vkHashModeForAuthMode(
                 CsqttConstants.VkAuth.MODE_CALLS,
                 CsqttConstants.VkAutoHash.MODE_AUTO_JS,
-                hasVkToken = true,
-            ),
-        )
-        assertEquals(
-            CsqttConstants.VkAutoHash.MODE_MANUAL,
-            vkHashModeForAuthMode(
-                CsqttConstants.VkAuth.MODE_CALLS,
-                CsqttConstants.VkAutoHash.MODE_AUTO_JS,
-                hasVkToken = false,
             ),
         )
     }
 
     @Test
-    fun manualHashLeavesAutoVkWorkMode() {
+    fun unknownHashModesNormalizeToAutoApi() {
         assertEquals(
-            CsqttConstants.VkAuth.MODE_CALLS,
-            vkAuthModeForHashMode(
-                CsqttConstants.VkAutoHash.MODE_MANUAL,
-                CsqttConstants.VkAuth.MODE_AUTO_JS,
-            ),
-        )
-    }
-
-    @Test
-    fun unavailableManualHashStaysInCurrentProcessWhileAutoHashIsReplaced() {
-        assertEquals(
-            false,
-            shouldReplaceUnavailableVkHash(CsqttConstants.VkAutoHash.MODE_MANUAL),
+            CsqttConstants.VkAutoHash.MODE_AUTO_API,
+            normalizeVkModeSelection(
+                requestedAuthMode = CsqttConstants.VkAuth.MODE_CALLS,
+                requestedHashMode = "obsolete_mode",
+            ).hashMode,
         )
         assertEquals(
-            true,
-            shouldReplaceUnavailableVkHash(CsqttConstants.VkAutoHash.MODE_AUTO_API),
-        )
-        assertEquals(
-            true,
-            shouldReplaceUnavailableVkHash(CsqttConstants.VkAutoHash.MODE_AUTO_JS),
+            CsqttConstants.VkAutoHash.MODE_AUTO_API,
+            normalizeVkModeSelection(
+                requestedAuthMode = CsqttConstants.VkAuth.MODE_CALLS,
+                requestedHashMode = null,
+            ).hashMode,
         )
     }
 

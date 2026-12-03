@@ -14,7 +14,6 @@
                     <input id="hubVkTokenInput" class="hub-field-input" placeholder="Введите VK токен..." onchange="autoSaveHubVkToken()" onblur="autoSaveHubVkToken()">
                     <div class="hub-field-actions">
                         <button class="btn btn-primary hub-btn-apply" onclick="applyHubVkTokenDirect()"><span class="hide-mobile">Применить VK токен</span><span class="show-mobile">Применить токен</span></button>
-                        <button class="btn btn-ghost hub-btn-clear" onclick="promptBatchAction('clear-token')"><span class="hide-mobile">Очистить токен</span><span class="show-mobile">Очистить</span></button>
                     </div>
                 </div>
                 <div class="hub-token-subrow">
@@ -22,18 +21,7 @@
                         <label for="hubVkUserIdInput" class="hub-subfield-label">VK user id (рекомендуется)</label>
                         <input id="hubVkUserIdInput" class="hub-field-input hub-user-id-input" inputmode="numeric" maxlength="20" placeholder="например, 123456789" onchange="autoSaveHubVkUserId()" onblur="autoSaveHubVkUserId()">
                     </div>
-                    <div class="hub-subfield-hint">Без него владелец звонков определяется по отпечатку токена и теряется при его перевыпуске.</div>
-                </div>
-            </div>
-
-            <div class="hub-field-block">
-                <label class="hub-field-label">VK хеши (через запятую)</label>
-                <div class="hub-field-row">
-                    <input id="hubVkHashesInput" class="hub-field-input" placeholder="hash1,hash2,...,hash6" onchange="autoSaveHubVkHashes()" onblur="autoSaveHubVkHashes()">
-                    <div class="hub-field-actions">
-                        <button class="btn btn-primary hub-btn-apply" onclick="applyHubVkHashesDirect()"><span class="hide-mobile">Применить VK хеши</span><span class="show-mobile">Применить хеши</span></button>
-                        <button class="btn btn-ghost hub-btn-clear" onclick="promptBatchAction('clear-hashes')"><span class="hide-mobile">Очистить хеши</span><span class="show-mobile">Очистить</span></button>
-                    </div>
+                    <div class="hub-subfield-hint">Токен группы имеет приоритет над общим. Без токена ссылки не создаются. Без user id владелец звонков определяется по отпечатку токена и теряется при его перевыпуске.</div>
                 </div>
             </div>
 

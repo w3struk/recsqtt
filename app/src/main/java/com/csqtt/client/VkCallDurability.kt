@@ -42,7 +42,7 @@ internal object VkCallLifecyclePolicy {
     /** Профиль хранит свой токен и свой реестр; переключение ничего не ломает. */
     fun onProfileSwitch(): VkCallLifecycle = VkCallLifecycle.KEEP
 
-    /** `manual`/`auto_js` реестр не читают, возврат в `auto_api` переиспользует ссылки. */
+    /** `auto_js` реестр не читает, возврат в `auto_api` переиспользует ссылки. */
     fun onModeChanged(): VkCallLifecycle = VkCallLifecycle.KEEP
 
     fun onExplicitClose(): VkCallLifecycle = VkCallLifecycle.FINISH

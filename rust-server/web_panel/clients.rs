@@ -26,10 +26,6 @@ pub(crate) struct CreateClientRequest {
     pub(crate) workers: Option<u32>,
     #[serde(default)]
     pub(crate) password: Option<String>,
-    #[serde(default)]
-    pub(crate) hash: String,
-    #[serde(default)]
-    pub(crate) vk_token: bool,
     #[serde(default, alias = "dtls_port")]
     pub(crate) peer_port: Option<u16>,
     #[serde(default)]
@@ -54,12 +50,9 @@ pub(crate) struct ClientInfo {
     pub(crate) last_online: i64,
     pub(crate) presence_window_secs: i64,
     pub(crate) server_now: i64,
-    pub(crate) vk_hash: String,
     pub(crate) ports: String,
     pub(crate) ip: String,
     pub(crate) name: String,
-    pub(crate) vk_hashes: String,
-    pub(crate) vk_token: bool,
     pub(crate) peer_port: u16,
     pub(crate) local_port: u16,
     #[serde(default)]
@@ -68,6 +61,12 @@ pub(crate) struct ClientInfo {
     pub(crate) routing_rule_id: String,
     #[serde(default)]
     pub(crate) link: String,
+    #[serde(default)]
+    pub(crate) link_error: String,
+    /// Whether the client's group has its own VK token; public subscription
+    /// pages are group-token-only, so this gates the copy affordance.
+    #[serde(default)]
+    pub(crate) has_group_vk_token: bool,
     #[serde(default)]
     pub(crate) sub_uuid: String,
     #[serde(default)]
@@ -130,6 +129,16 @@ pub(crate) async fn clients_get(
             };
             let (effective_token, effective_user_id) =
                 effective_vk_credentials(&entry.group_id, &db);
+            let (link, link_error) = match make_entry_link(
+                &host,
+                client_peer_port,
+                password,
+                effective_token,
+                effective_user_id,
+            ) {
+                Ok(link) => (link, String::new()),
+                Err(message) => (String::new(), message.to_owned()),
+            };
             let (active_sessions, live) = live_presence(&state.app.sessions, password);
             let (last_online, _) = protocol::presence_view(entry.last_online, live, current);
             ClientInfo {
@@ -142,24 +151,16 @@ pub(crate) async fn clients_get(
                 last_online,
                 presence_window_secs: protocol::PRESENCE_WINDOW_SECS,
                 server_now: current,
-                vk_hash: entry.vk_hash.clone(),
                 ports: entry.ports.clone(),
                 ip: entry.ip.clone(),
                 name: entry.name.clone(),
-                vk_hashes: entry.vk_hashes.clone(),
-                vk_token: entry.vk_token_enabled,
                 peer_port: client_peer_port,
                 local_port: entry.local_port,
                 group_id: entry.group_id.clone(),
                 routing_rule_id: entry.routing_rule_id.clone(),
-                link: make_entry_link(
-                    &host,
-                    client_peer_port,
-                    password,
-                    entry,
-                    effective_token,
-                    effective_user_id,
-                ),
+                link,
+                link_error,
+                has_group_vk_token: group_vk_credentials(&entry.group_id, &db).is_some(),
                 sub_uuid: entry.sub_uuid.clone(),
                 workers: entry.workers,
             }
@@ -199,13 +200,6 @@ pub(crate) async fn clients_create(
     if request.days < 0 || request.days > 3650 {
         return (StatusCode::BAD_REQUEST, "days must be 0..3650").into_response();
     }
-    let vk_hashes = match normalize_vk_hashes(&request.hash) {
-        Ok(value) => value,
-        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
-    };
-    if request.vk_token && !vk_hashes.is_empty() {
-        return (StatusCode::BAD_REQUEST, "choose VK hashes or VK token").into_response();
-    }
 
     let default_peer_port = state.app.listen.port();
     let peer_port = request.peer_port.unwrap_or(default_peer_port);
@@ -221,8 +215,12 @@ pub(crate) async fn clients_create(
 
     let (password, expires, revision, link, sub_uuid) = {
         let mut db = state.app.db.write().await;
-        if request.vk_token && db.vk_access_token.is_empty() {
-            return (StatusCode::BAD_REQUEST, "configure a VK token first").into_response();
+        let (effective_token, effective_user_id) = {
+            let (token, user_id) = effective_vk_credentials(&group_id, &db);
+            (token.to_owned(), user_id.to_owned())
+        };
+        if effective_token.is_empty() {
+            return (StatusCode::BAD_REQUEST, VK_TOKEN_MISSING).into_response();
         }
         db.passwords.retain(|_, entry| !is_expired(entry));
 
@@ -275,6 +273,18 @@ pub(crate) async fn clients_create(
         };
         let sub_uuid = model::random_uuid_v4();
         let ip = model::get_next_ip(&db).unwrap_or_default();
+        // The token check above already ran before any mutation, so a 400
+        // cannot leave a half-created client behind.
+        let link = match make_client_link(
+            &host,
+            peer_port,
+            &password,
+            &effective_token,
+            &effective_user_id,
+        ) {
+            Ok(link) => link,
+            Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+        };
         db.passwords.insert(
             password.clone(),
             PasswordEntry {
@@ -283,12 +293,9 @@ pub(crate) async fn clients_create(
                 down_bytes: 0,
                 up_bytes: 0,
                 last_online: 0,
-                vk_hash: vk_hashes.clone(),
                 ports,
                 is_deactivated: false,
                 name: client_name,
-                vk_hashes: vk_hashes.clone(),
-                vk_token_enabled: request.vk_token,
                 dtls_port: peer_port,
                 wg_port: 0,
                 local_port,
@@ -297,16 +304,6 @@ pub(crate) async fn clients_create(
                 sub_uuid: sub_uuid.clone(),
                 workers: validated_workers,
             },
-        );
-        let (effective_token, effective_user_id) = effective_vk_credentials(&group_id, &db);
-        let link = make_client_link(
-            &host,
-            peer_port,
-            &password,
-            &vk_hashes,
-            request.vk_token,
-            effective_token,
-            effective_user_id,
         );
         let revision = state.app.db_persistence.submit(db.clone());
         (password, expires, revision, link, sub_uuid)
@@ -321,8 +318,6 @@ pub(crate) async fn clients_create(
         "expires": expires,
         "peer_port": peer_port,
         "local_port": local_port,
-        "vk_hashes": vk_hashes,
-        "vk_token": request.vk_token,
         "group_id": group_id,
         "workers": validated_workers.unwrap_or(0),
         "reload_error": reload_error,
@@ -334,6 +329,7 @@ pub(crate) async fn clients_create(
 
 pub(crate) async fn client_update(
     State(state): State<WebState>,
+    headers: HeaderMap,
     Path(password): Path<String>,
     Json(request): Json<CreateClientRequest>,
 ) -> Response {
@@ -343,28 +339,27 @@ pub(crate) async fn client_update(
     if request.days < 0 || request.days > 3650 {
         return (StatusCode::BAD_REQUEST, "days must be 0..3650").into_response();
     }
-    let vk_hashes = match normalize_vk_hashes(&request.hash) {
-        Ok(value) => value,
-        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
-    };
-    if request.vk_token && !vk_hashes.is_empty() {
-        return (StatusCode::BAD_REQUEST, "choose VK hashes or VK token").into_response();
-    }
     let validated_workers = match validate_workers(request.workers) {
         Ok(w) => w,
         Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
     };
 
-    let (revision, affected) = {
+    let host = resolve_client_host(&headers, &state).await;
+
+    let (revision, affected, link, link_error) = {
         let mut db = state.app.db.write().await;
-        if request.vk_token && db.vk_access_token.is_empty() {
-            return (StatusCode::BAD_REQUEST, "configure a VK token first").into_response();
-        }
         let current_group_id = match db.passwords.get(&password) {
             Some(e) => e.group_id.clone(),
             None => return StatusCode::NOT_FOUND.into_response(),
         };
         let target_group_id = request.group_id.as_deref().unwrap_or(&current_group_id);
+        // The link is rebuilt against the token the target group resolves to.
+        // A missing token is not a reason to drop the edit: metadata is saved
+        // and the response carries the reason the link is empty.
+        let (effective_token, effective_user_id) = {
+            let (token, user_id) = effective_vk_credentials(target_group_id, &db);
+            (token.to_owned(), user_id.to_owned())
+        };
         let scope_names =
             model::existing_client_names_in_scope(&db, target_group_id, Some(&password));
         let client_name = if request.name.trim().is_empty() {
@@ -405,9 +400,6 @@ pub(crate) async fn client_update(
         } else {
             now().saturating_add(request.days.saturating_mul(86400))
         };
-        entry.vk_hash = vk_hashes.clone();
-        entry.vk_hashes = vk_hashes;
-        entry.vk_token_enabled = request.vk_token;
         entry.dtls_port = peer_port;
         entry.wg_port = 0;
         entry.local_port = local_port;
@@ -421,17 +413,42 @@ pub(crate) async fn client_update(
         } else {
             Vec::new()
         };
-        (state.app.db_persistence.submit(db.clone()), affected)
+        let (link, link_error) = match make_client_link(
+            &host,
+            peer_port,
+            &password,
+            &effective_token,
+            &effective_user_id,
+        ) {
+            Ok(link) => (link, String::new()),
+            Err(message) => (String::new(), message.to_owned()),
+        };
+        (
+            state.app.db_persistence.submit(db.clone()),
+            affected,
+            link,
+            link_error,
+        )
     };
     if let Err(response) = wait_for_persistence(&state, revision).await {
         return response;
     }
     notify_routing_changed_or_log(&state, &affected).await;
+    // The edit is committed either way; a failed credential reload only adds a
+    // header, so the body keeps the same shape and always reports `link_error`.
+    let mut response = Json(serde_json::json!({
+        "ok": true,
+        "link": link,
+        "link_error": link_error,
+    }))
+    .into_response();
     if let Err(message) = refresh_credentials_report(&state).await {
         let warning = format!("saved but reload failed: {message}");
-        return (StatusCode::OK, [("x-csqtt-reload-error", warning)], "saved").into_response();
+        if let Ok(value) = axum::http::HeaderValue::try_from(warning) {
+            response.headers_mut().insert("x-csqtt-reload-error", value);
+        }
     }
-    StatusCode::OK.into_response()
+    response
 }
 
 pub(crate) async fn client_toggle(
@@ -515,6 +532,16 @@ pub(crate) async fn client_get(
             entry.dtls_port
         };
         let (effective_token, effective_user_id) = effective_vk_credentials(&entry.group_id, &db);
+        let (link, link_error) = match make_entry_link(
+            &host,
+            client_peer_port,
+            &password,
+            effective_token,
+            effective_user_id,
+        ) {
+            Ok(link) => (link, String::new()),
+            Err(message) => (String::new(), message.to_owned()),
+        };
         let info = ClientInfo {
             password: password.clone(),
             down: entry.down_bytes,
@@ -525,7 +552,6 @@ pub(crate) async fn client_get(
             last_online,
             presence_window_secs: protocol::PRESENCE_WINDOW_SECS,
             server_now: current,
-            vk_hash: entry.vk_hash.clone(),
             ports: entry.ports.clone(),
             ip: if entry.ip.is_empty() {
                 "10.66.67.3".to_string()
@@ -533,20 +559,13 @@ pub(crate) async fn client_get(
                 entry.ip.clone()
             },
             name: entry.name.clone(),
-            vk_hashes: entry.vk_hashes.clone(),
-            vk_token: entry.vk_token_enabled,
             peer_port: client_peer_port,
             local_port: entry.local_port,
             group_id: entry.group_id.clone(),
             routing_rule_id: entry.routing_rule_id.clone(),
-            link: make_entry_link(
-                &host,
-                client_peer_port,
-                &password,
-                entry,
-                effective_token,
-                effective_user_id,
-            ),
+            link,
+            link_error,
+            has_group_vk_token: group_vk_credentials(&entry.group_id, &db).is_some(),
             sub_uuid: entry.sub_uuid.clone(),
             workers: entry.workers,
         };

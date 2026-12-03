@@ -6714,35 +6714,6 @@ mod tests {
     }
 
     #[test]
-    fn owner_link_payload_matches_legacy_main_link() {
-        // The legacy `make_main_link` (web_panel) built its payload from
-        // `Database::main_password` and the main VK hashes. The owner migration
-        // stores both on the owner entry, so the owner's entry link must decode
-        // to exactly the payload the legacy link carried.
-        const LEGACY_OWNER_LINK_PAYLOAD: &str = "connect?v=2&host=eu.example.com&peer=46000&password=OwnerMainPass123&hashes=abcdef123456";
-        let mut db = Database::default();
-        db.passwords.insert(
-            "OwnerMainPass123".to_owned(),
-            PasswordEntry {
-                ip: "10.66.67.2".to_owned(),
-                vk_hashes: "abcdef123456".to_owned(),
-                ..PasswordEntry::default()
-            },
-        );
-        let entry = &db.passwords["OwnerMainPass123"];
-        let mut payload =
-            "connect?v=2&host=eu.example.com&peer=46000&password=OwnerMainPass123".to_owned();
-        if !entry.vk_hashes.is_empty() {
-            payload.push_str("&hashes=");
-            payload.push_str(&entry.vk_hashes);
-        }
-        let link = crate::web_panel::encrypt_csqtt_link(&payload);
-        let decrypted =
-            crate::web_panel::decrypt_csqtt_link(&link).expect("owner link must decrypt");
-        assert_eq!(decrypted, LEGACY_OWNER_LINK_PAYLOAD);
-    }
-
-    #[test]
     fn presence_view_keeps_time_and_flag_consistent() {
         let now = 1_000_000i64;
         let samples = [

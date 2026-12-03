@@ -2,7 +2,7 @@ use crate::{
     captcha::{CaptchaSolver, VkCaptchaError},
     dns,
     namegen::generate_name,
-    profiles::{Profile, load_saved_profile, random_profile},
+    profiles::{Profile, load_saved_profile},
     vk_js_calls::{CredentialBroker, MAX_ACCOUNT_CREDENTIALS},
 };
 use anyhow::{Context, Result, bail};
@@ -66,13 +66,6 @@ pub struct TurnCredentials {
 pub struct CallUnavailable {
     pub code: i64,
     pub message: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VkHashCheck {
-    Valid,
-    Invalid { code: i64, message: String },
-    Unavailable { message: String },
 }
 
 impl std::fmt::Display for CallUnavailable {
@@ -1027,98 +1020,6 @@ impl VkAuth {
     }
 }
 
-pub async fn check_vk_hashes(
-    fingerprint: &str,
-    _client_ids: &[String],
-    hashes: &[String],
-) -> Vec<(String, VkHashCheck)> {
-    let profile = random_profile(fingerprint);
-    let mut results = Vec::with_capacity(hashes.len());
-    for (index, hash) in hashes.iter().enumerate() {
-        let result = check_vk_hash(&profile, hash).await;
-        results.push((hash.clone(), result));
-        if index + 1 < hashes.len() {
-            random_delay(180, 260).await;
-        }
-    }
-    results
-}
-
-async fn check_vk_hash(profile: &Profile, hash: &str) -> VkHashCheck {
-    let mut last_error = None;
-    for _ in 0..2 {
-        match check_vk_hash_attempt(profile, hash).await {
-            Ok(result) => return result,
-            Err(error) => last_error = Some(format!("{error:#}")),
-        }
-        random_delay(180, 260).await;
-    }
-    VkHashCheck::Unavailable {
-        message: last_error.unwrap_or_else(|| "VK client credentials are unavailable".to_owned()),
-    }
-}
-
-async fn check_vk_hash_attempt(profile: &Profile, hash: &str) -> Result<VkHashCheck> {
-    let client = browser_client_for_profile(Arc::new(Jar::default()), profile)?;
-    let device_id = Uuid::new_v4().to_string();
-    let name = generate_name();
-    let link_url = query_escape(&format!("https://vk.ru/call/join/{hash}"));
-    let name_encoded = query_escape(&name);
-    let token_url = format!(
-        "https://{VK_CALLS_API_HOST}/method/auth.getAnonymToken?v={VK_CALLS_API_VERSION}&client_id={VK_CONNECT_CLIENT_ID}&link={link_url}&device_id={device_id}&anonymName={name_encoded}&lang=en"
-    );
-    let token_response = post_empty(&client, &token_url, profile).await?;
-    if let Some(result) = classify_vk_hash_error(&token_response)? {
-        return Ok(result);
-    }
-    let anonymous_token = query_escape(json_string(&token_response, &["response", "token"])?);
-    let preview_url = format!(
-        "https://{VK_CALLS_API_HOST}/method/messages.getCallPreview?v={VK_CALLS_API_VERSION}&anonymous_token={anonymous_token}&device_id={device_id}&extended=1&fields=first_name,last_name,photo_200&lang=en&link={link_url}"
-    );
-    let preview_response = post_empty(&client, &preview_url, profile).await?;
-    if let Some(result) = classify_vk_hash_error(&preview_response)? {
-        return Ok(result);
-    }
-    json_number(&preview_response, &["response", "user_id"])?;
-    json_string(&preview_response, &["response", "secret"])?;
-    Ok(VkHashCheck::Valid)
-}
-
-fn classify_vk_hash_error(response: &Value) -> Result<Option<VkHashCheck>> {
-    let Some(error) = response.get("error") else {
-        return Ok(None);
-    };
-    let code = error_code(error.get("error_code"));
-    let message = vk_error_message(error).to_owned();
-    if is_fatal_call_error(code, &message) {
-        return Ok(Some(VkHashCheck::Invalid { code, message }));
-    }
-    if code == 14 {
-        // Captcha is an anti-bot gate, not a verdict about the link: treating
-        // it as Valid resurrected hashes that had been proven dead.
-        return Ok(Some(VkHashCheck::Unavailable { message }));
-    }
-    if is_vk_flood_control(code, &message) {
-        return Err(VkRateLimitError {
-            limit_type: VkRateLimitType::FloodControl,
-            code,
-            message,
-            cooldown: Duration::from_secs(60),
-        }
-        .into());
-    }
-    if is_vk_rate_limit(code, &message) {
-        return Err(VkRateLimitError {
-            limit_type: VkRateLimitType::RateLimit,
-            code,
-            message,
-            cooldown: Duration::from_secs(60),
-        }
-        .into());
-    }
-    bail!("VK API error: error_code={code} {message}")
-}
-
 fn browser_client_for_profile(cookie_jar: Arc<Jar>, profile: &Profile) -> Result<Client> {
     let (browser, os) = browser_identity(profile);
     build_browser_client(cookie_jar, browser, os, false)
@@ -1593,6 +1494,7 @@ fn load_credentials(client_ids: &[String]) -> Vec<VkCredentials> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profiles::random_profile;
 
     #[test]
     fn query_escape_matches_go() {
@@ -1604,82 +1506,6 @@ mod tests {
         assert_eq!(error_code(Some(&serde_json::json!(951))), 951);
         assert_eq!(error_code(Some(&serde_json::json!("954"))), 954);
         assert_eq!(error_code(Some(&serde_json::json!(14.0))), 14);
-    }
-
-    #[test]
-    fn hash_check_treats_captcha_as_unknown() {
-        let response = serde_json::json!({
-            "error": {
-                "error_code": 14,
-                "error_msg": "Captcha needed"
-            }
-        });
-        assert!(matches!(
-            classify_vk_hash_error(&response).unwrap(),
-            Some(VkHashCheck::Unavailable { .. })
-        ));
-    }
-
-    #[test]
-    fn hash_check_rejects_dead_call_link() {
-        let response = serde_json::json!({
-            "error": {
-                "error_code": 9008,
-                "error_msg": "invalid call join link"
-            }
-        });
-        assert_eq!(
-            classify_vk_hash_error(&response).unwrap(),
-            Some(VkHashCheck::Invalid {
-                code: 9008,
-                message: "invalid call join link".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn hash_check_rejects_call_not_found_951() {
-        let response = serde_json::json!({
-            "error": {
-                "error_code": 951,
-                "error_msg": "Call not found"
-            }
-        });
-        assert_eq!(
-            classify_vk_hash_error(&response).unwrap(),
-            Some(VkHashCheck::Invalid {
-                code: 951,
-                message: "Call not found".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn hash_check_rejects_call_not_found_text_with_unknown_code() {
-        let response = serde_json::json!({
-            "error": {
-                "error_code": 1,
-                "error_msg": "Requested call not found for this link"
-            }
-        });
-        assert_eq!(
-            classify_vk_hash_error(&response).unwrap(),
-            Some(VkHashCheck::Invalid {
-                code: 1,
-                message: "Requested call not found for this link".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn hash_check_keeps_transient_vk_errors_unclassified() {
-        let response = serde_json::json!({
-            "error": {
-                "error_code": 6,
-                "error_msg": "Too many requests"
-            }
-        });
-        assert!(classify_vk_hash_error(&response).is_err());
     }
 
     #[test]

@@ -55,7 +55,11 @@ async fn clients_list_does_not_invent_dot3_for_empty_ip() {
 
 #[tokio::test]
 async fn clients_get_with_empty_database_returns_empty_list() {
-    let fixture = Fixture::new(Database::default()).await;
+    let db = Database {
+        vk_access_token: "vk1.global".to_owned(),
+        ..Database::default()
+    };
+    let fixture = Fixture::new(db).await;
     let response = fixture.request("GET", "/api/clients", Vec::new()).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -80,7 +84,10 @@ async fn clients_get_with_empty_database_returns_empty_list() {
 #[tokio::test]
 async fn owner_is_mutable_through_regular_handlers() {
     const OWNER: &str = "OwnerMainPass123";
-    let mut db = Database::default();
+    let mut db = Database {
+        vk_access_token: "vk1.global".to_owned(),
+        ..Database::default()
+    };
     db.passwords.insert(
         "OwnerMainPass123".to_owned(),
         PasswordEntry {
@@ -102,8 +109,6 @@ async fn owner_is_mutable_through_regular_handlers() {
                 "name": "Владелец",
                 "days": 30,
                 "workers": 0,
-                "hash": "",
-                "vk_token": false,
                 "group_id": "",
             }))
             .unwrap(),
@@ -124,14 +129,6 @@ async fn owner_is_mutable_through_regular_handlers() {
             "POST",
             &format!("/api/clients/{OWNER}/extend"),
             br#"{"days":30}"#.to_vec(),
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let response = fixture
-        .request(
-            "PUT",
-            &format!("/api/clients/{OWNER}/vk"),
-            br#"{"vk_hashes":"abcdef1234567890","vk_token":false}"#.to_vec(),
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -204,7 +201,6 @@ async fn owner_is_mutable_through_regular_handlers() {
     assert_eq!(entry.group_id, group_id);
     assert_eq!(entry.routing_rule_id, rule_id);
     assert!(entry.expires_at > model::now());
-    assert_eq!(entry.vk_hashes, "abcdef1234567890");
     assert_ne!(entry.sub_uuid, original_sub);
     assert!(!entry.is_deactivated);
 }
@@ -256,4 +252,120 @@ async fn deactivated_owner_is_inactive_in_panel_and_denied_in_tunnel() {
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let info: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(info["active"], false);
+}
+
+#[tokio::test]
+async fn clients_create_without_any_vk_token_is_a_visible_error() {
+    let fixture = Fixture::new(Database::default()).await;
+    let response = fixture
+        .request(
+            "POST",
+            "/api/clients",
+            serde_json::to_vec(&json!({"name": "Без токена", "days": 0})).unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&body),
+        crate::web_panel::VK_TOKEN_MISSING
+    );
+    assert!(
+        fixture.app.db.read().await.passwords.is_empty(),
+        "a tokenless client must not be created"
+    );
+}
+
+#[tokio::test]
+async fn client_update_saves_metadata_without_a_token_and_reports_link_error() {
+    const CLIENT: &str = "UpdateWithoutToken1";
+    let mut db = Database::default();
+    db.passwords.insert(
+        CLIENT.to_owned(),
+        PasswordEntry {
+            ip: "10.66.67.2".to_owned(),
+            name: "Старое имя".to_owned(),
+            ..Default::default()
+        },
+    );
+    db.groups.insert(
+        "g1".to_owned(),
+        model::ClientGroup {
+            id: "g1".to_owned(),
+            name: "Группа без токена".to_owned(),
+            ..Default::default()
+        },
+    );
+    let fixture = Fixture::new(db).await;
+
+    let response = fixture
+        .request(
+            "POST",
+            &format!("/api/clients/{CLIENT}"),
+            serde_json::to_vec(&json!({
+                "name": "Новое имя",
+                "days": 5,
+                "workers": 4,
+                "peer_port": 46001,
+                "local_port": 1234,
+                "group_id": "g1",
+            }))
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let updated: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(updated["ok"], true);
+    assert_eq!(updated["link"], "");
+    assert_eq!(updated["link_error"], crate::web_panel::VK_TOKEN_MISSING);
+
+    // The edit is not lost just because the link cannot be built.
+    let db = fixture.app.db.read().await;
+    let entry = &db.passwords[CLIENT];
+    assert_eq!(entry.name, "Новое имя");
+    assert_eq!(entry.group_id, "g1");
+    assert_eq!(entry.dtls_port, 46001);
+    assert_eq!(entry.local_port, 1234);
+    assert_eq!(entry.workers, Some(4));
+    assert!(entry.expires_at > model::now());
+}
+
+#[tokio::test]
+async fn clients_create_links_with_the_group_token_and_no_global_one() {
+    let mut db = Database::default();
+    db.groups.insert(
+        "g1".to_owned(),
+        model::ClientGroup {
+            id: "g1".to_owned(),
+            name: "Группа".to_owned(),
+            vk_token: Some("vk1.group-token".to_owned()),
+            vk_token_user_id: Some("777".to_owned()),
+            ..Default::default()
+        },
+    );
+    let fixture = Fixture::new(db).await;
+    let response = fixture
+        .request(
+            "POST",
+            "/api/clients",
+            serde_json::to_vec(&json!({"name": "Групповой", "days": 0, "group_id": "g1"})).unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let created: Value = serde_json::from_slice(&body).unwrap();
+    let link = created["link"].as_str().unwrap();
+    let payload = crate::web_panel::decrypt_csqtt_link(link).expect("link must decrypt");
+    assert!(payload.contains("&token=vk1.group-token"));
+    assert!(payload.contains("&user_id=777"));
+
+    let response = fixture.request("GET", "/api/clients", Vec::new()).await;
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let list: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(list[0]["link_error"], "");
+    assert!(
+        !list[0]["link"].as_str().unwrap().is_empty(),
+        "a link with the group token must be present"
+    );
 }

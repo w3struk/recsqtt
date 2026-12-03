@@ -8,7 +8,6 @@ internal data class VkModeSelection(
 internal fun normalizeVkModeSelection(
     requestedAuthMode: String?,
     requestedHashMode: String?,
-    hasVkToken: Boolean,
 ): VkModeSelection {
     val authMode = when (requestedAuthMode) {
         CsqttConstants.VkAuth.MODE_CAPTCHA -> CsqttConstants.VkAuth.MODE_CAPTCHA
@@ -18,7 +17,7 @@ internal fun normalizeVkModeSelection(
     val hashMode = when (requestedHashMode) {
         "auto", CsqttConstants.VkAutoHash.MODE_AUTO_API -> CsqttConstants.VkAutoHash.MODE_AUTO_API
         CsqttConstants.VkAutoHash.MODE_AUTO_JS -> CsqttConstants.VkAutoHash.MODE_AUTO_JS
-        else -> CsqttConstants.VkAutoHash.MODE_MANUAL
+        else -> CsqttConstants.VkAutoHash.MODE_AUTO_API
     }
     return when {
         authMode == CsqttConstants.VkAuth.MODE_AUTO_JS ||
@@ -34,15 +33,14 @@ internal fun normalizeVkModeSelection(
 internal fun vkHashModeForAuthMode(
     requestedAuthMode: String,
     currentHashMode: String?,
-    hasVkToken: Boolean,
 ): String = when (requestedAuthMode) {
     CsqttConstants.VkAuth.MODE_AUTO_JS -> CsqttConstants.VkAutoHash.MODE_AUTO_JS
     CsqttConstants.VkAuth.MODE_CALLS -> if (currentHashMode == CsqttConstants.VkAutoHash.MODE_AUTO_JS) {
-        if (hasVkToken) CsqttConstants.VkAutoHash.MODE_AUTO_API else CsqttConstants.VkAutoHash.MODE_MANUAL
+        CsqttConstants.VkAutoHash.MODE_AUTO_API
     } else {
-        normalizeVkModeSelection(requestedAuthMode, currentHashMode, hasVkToken).hashMode
+        normalizeVkModeSelection(requestedAuthMode, currentHashMode).hashMode
     }
-    else -> normalizeVkModeSelection(requestedAuthMode, currentHashMode, hasVkToken).hashMode
+    else -> normalizeVkModeSelection(requestedAuthMode, currentHashMode).hashMode
 }
 
 internal fun vkAuthModeForHashMode(requestedHashMode: String, currentAuthMode: String?): String =
@@ -52,26 +50,9 @@ internal fun vkAuthModeForHashMode(requestedHashMode: String, currentAuthMode: S
         else -> if (currentAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS) {
             CsqttConstants.VkAuth.MODE_CALLS
         } else {
-            normalizeVkModeSelection(currentAuthMode, requestedHashMode, false).authMode
+            normalizeVkModeSelection(currentAuthMode, requestedHashMode).authMode
         }
     }
-
-internal fun shouldReplaceUnavailableVkHash(hashMode: String): Boolean =
-    hashMode != CsqttConstants.VkAutoHash.MODE_MANUAL
-
-/**
- * Стоит ли записывать хеш в `Invalid` после `CALL_UNAVAILABLE`.
- *
- * Код 0 — это вердикт клиента («застой: не смогли добыть credential»), а не VK:
- * он приходит после таймаутов и исчерпанного бюджета капчи, в том числе когда
- * живой хеш просто ждал медленного пользователя. Такой вердикт не должен
- * оседать в настройках, иначе живая ссылка блокируется до ревалидации.
- */
-internal fun shouldPersistUnavailableVkHash(
-    hashMode: String,
-    newlyUnavailable: Boolean,
-    code: Int,
-): Boolean = code != 0 && newlyUnavailable && !shouldReplaceUnavailableVkHash(hashMode)
 
 internal fun shouldConfirmAutoJsMode(
     currentMode: String,

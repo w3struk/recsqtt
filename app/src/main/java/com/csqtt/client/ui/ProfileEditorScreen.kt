@@ -1,7 +1,6 @@
 package com.csqtt.client.ui
 
 import android.os.Build
-import android.util.Log
 import android.view.View
 import android.view.Window
 import android.widget.Toast
@@ -60,7 +59,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
-import com.csqtt.client.CsqttConstants
 import com.csqtt.client.ImportedLinkCredentials
 import com.csqtt.client.ProfileDraft
 import com.csqtt.client.ProfileEditorPolicy
@@ -70,12 +68,9 @@ import com.csqtt.client.SettingsStore
 import com.csqtt.client.TunnelManager
 import com.csqtt.client.VkAutoCallsManager
 import com.csqtt.client.VkLinkImportPolicy
-import com.csqtt.client.normalizeVkModeSelection
 import com.csqtt.client.showRaisedToast
 import com.csqtt.client.ui.design.CsqttShapes
 import com.csqtt.client.ui.design.CsqttSizes
-import com.csqtt.client.ui.utils.parseCsqttLink
-import com.csqtt.client.vkHashModeForAuthMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.IOException
@@ -100,10 +95,6 @@ internal fun ProfileEditorScreen(
     var draft by remember(target, prefill) { mutableStateOf<ProfileDraft?>(null) }
     var baseHasToken by remember(target, prefill) { mutableStateOf(false) }
     var storedUserId by remember(target, prefill) { mutableStateOf("") }
-    var hashCheckResultsJson by remember(target, prefill) { mutableStateOf("{}") }
-    var clientIds by remember(target, prefill) {
-        mutableStateOf(CsqttConstants.Tunnel.DEFAULT_CLIENT_IDS)
-    }
     var pendingCredentials by remember(target, prefill) { mutableStateOf(prefill?.credentials) }
     var pendingLink by remember(target, prefill) { mutableStateOf(prefill?.link.orEmpty()) }
     var saving by remember { mutableStateOf(false) }
@@ -143,9 +134,6 @@ internal fun ProfileEditorScreen(
                     draft = loaded
                     baseHasToken = loaded.hasVkToken
                     storedUserId = settingsStore.profile.vkAccessTokenUserId(target.id)
-                    hashCheckResultsJson = settingsStore.profile.connectionSnapshot(target.id)?.vkHashCheckResults ?: "{}"
-                    clientIds = settingsStore.profile.prepareSnapshot(target.id)?.clientIds
-                        ?: CsqttConstants.Tunnel.DEFAULT_CLIENT_IDS
                 }
             }
         } catch (e: CancellationException) {
@@ -156,27 +144,8 @@ internal fun ProfileEditorScreen(
         }
     }
 
-    fun withLinkModes(current: ProfileDraft, importedToken: Boolean = false): ProfileDraft {
-        val normalized = if (
-            !parseCsqttLink(current.link)?.hashes.isNullOrEmpty() &&
-            current.vkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS
-        ) {
-            val hashMode = vkHashModeForAuthMode(
-                requestedAuthMode = CsqttConstants.VkAuth.MODE_CALLS,
-                currentHashMode = current.vkHashMode,
-                hasVkToken = current.hasVkToken,
-            )
-            val selection = normalizeVkModeSelection(
-                requestedAuthMode = CsqttConstants.VkAuth.MODE_CALLS,
-                requestedHashMode = hashMode,
-                hasVkToken = current.hasVkToken,
-            )
-            current.copy(vkAuthMode = selection.authMode, vkHashMode = selection.hashMode)
-        } else {
-            current
-        }
-        return ProfileEditorPolicy.importedLinkModes(normalized, importedToken)
-    }
+    fun withLinkModes(current: ProfileDraft, importedToken: Boolean = false): ProfileDraft =
+        ProfileEditorPolicy.importedLinkModes(current, importedToken)
 
     fun editLink(value: String) {
         val current = draft ?: return
@@ -392,29 +361,9 @@ internal fun ProfileEditorScreen(
                             linkError = linkError,
                             draftHasStoredToken = baseHasToken,
                             storedUserId = storedUserId,
-                            hashCheckResultsJson = hashCheckResultsJson,
-                            clientIds = clientIds,
                             onDraftChange = { updated -> draft = updated },
                             onLinkEdited = { value -> editLink(value) },
                             onLinkImported = { decision -> importLink(decision) },
-                            onHashCheckResultsChange = { encoded ->
-                                hashCheckResultsJson = encoded
-                                existingId?.let { id ->
-                                    scope.launch {
-                                        try {
-                                            settingsStore.profile.saveVkHashCheckResults(id, encoded)
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: IOException) {
-                                            Log.w(
-                                                "ProfileEditor",
-                                                "Не удалось сохранить кэш проверки хешей профиля $id",
-                                                e,
-                                            )
-                                        }
-                                    }
-                                }
-                            },
                             onForgetToken = existingId?.let { id ->
                                 {
                                     scope.launch {

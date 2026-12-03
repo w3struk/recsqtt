@@ -31,7 +31,7 @@ class ProfileSettingsStoreInitOrderTest {
             .findAll(source.subList(init, end).joinToString("\n"))
             .map { it.groupValues[1] }
             .toList()
-        assertTrue("блок init не поднимает профильные сборщики кэша", collected.size >= 6)
+        assertTrue("блок init не поднимает профильные сборщики кэша", collected.size >= 5)
 
         for (name in collected) {
             val at = properties[name]

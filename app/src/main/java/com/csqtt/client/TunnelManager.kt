@@ -161,7 +161,6 @@ object TunnelManager {
         val routingApplyLock = Any()
         val readyWorkers = mutableSetOf<Int>()
         val dtlsWorkers = mutableSetOf<Int>()
-        val unavailableManualHashes = mutableSetOf<String>()
         /** Последнее правило, доведённое до клиента в этом поколении. `null` — ничего не отправлено либо отправлена очистка; любой будущий путь, стирающий маршрутизацию клиента внутри поколения, обязан его обнулить. */
         var routingPushedRule: ServerRoutingRule? = null
     }
@@ -794,7 +793,7 @@ object TunnelManager {
                 }
                 scheduleWorkerZeroRecovery(identity)
             }
-            is TunnelEventParser.Event.CallUnavailable -> handleUnavailableVkCall(event, identity)
+            is TunnelEventParser.Event.CallUnavailable -> handleUnavailableVkCall(event)
             is TunnelEventParser.Event.NetworkSuspect -> verifyVkReachability(identity)
             is TunnelEventParser.Event.ServerRestart -> schedulePanelServerRestart(identity)
             is TunnelEventParser.Event.Ready -> {
@@ -996,63 +995,24 @@ object TunnelManager {
 
     private fun handleUnavailableVkCall(
         event: TunnelEventParser.Event.CallUnavailable,
-        identity: ProcessIdentity,
     ) {
-        val params = currentParams ?: return
+        // Событие могло прийти от уже остановленного процесса: не обещаем
+        // замену, которую recoverUnavailableVkCall всё равно не сделает.
+        if (getCurrentParams() == null) return
         val displayHash = displayVkHash(event.hash)
         val reason = when (event.code) {
             TunnelEventParser.CALL_NOT_FOUND_CODE -> "звонок не найден"
             0 -> "застой: нет credential'а (таймауты/капча)"
             else -> "код ${event.code}"
         }
-        if (shouldReplaceUnavailableVkHash(params.vkHashMode)) {
-            updateLog(
-                key = "vk_hash_auto_replace_$displayHash",
-                message = "[VK] Хеш \"$displayHash\" устарел · ошибка ${event.code} — $reason · заменяем одним новым, остальные переиспользуем ✓",
-                priority = 36,
-                level = LogLevel.OK,
-            )
-            recoverUnavailableVkCall(event.hash, event.code)
-            return
-        }
-
-        val isNewUnavailableHash = synchronized(identity.unavailableManualHashes) {
-            identity.unavailableManualHashes.add(event.hash)
-        }
-        if (!isNewUnavailableHash) return
-        updateProcessLog(
-            identity = identity,
-            key = "vk_hash_manual_invalid_$displayHash",
-            message = "[VK] Хеш \"$displayHash\" устарел · ошибка ${event.code} — $reason · инвалидируем и используем активные хеши ✓",
+        // Всегда заменяем мёртвый звонок новым, не полагаясь на сохранённый пул.
+        updateLog(
+            key = "vk_hash_auto_replace_$displayHash",
+            message = "[VK] Хеш \"$displayHash\" устарел · ошибка ${event.code} — $reason · заменяем одним новым, остальные переиспользуем ✓",
             priority = 36,
             level = LogLevel.OK,
         )
-        activeScope.launch {
-            if (
-                shouldPersistUnavailableVkHash(params.vkHashMode, isNewUnavailableHash, event.code) &&
-                params.profile >= 0
-            ) {
-                activeContext()?.let { ctx ->
-                    val store = activeSettingsStore ?: SettingsStore(ctx).also {
-                        activeSettingsStore = it
-                    }
-                    store.profile.invalidateVkHash(params.profile, event.hash)
-                }
-            }
-            val remaining = params.vkHashes
-                .split(Regex("[,\\s\\n]+"))
-                .map(String::trim)
-                .filter(String::isNotEmpty)
-                .distinct()
-                .count { hash ->
-                    synchronized(identity.unavailableManualHashes) {
-                        hash !in identity.unavailableManualHashes
-                    }
-                }
-            if (remaining == 0 && isCurrent(identity)) {
-                stop()
-            }
-        }
+        recoverUnavailableVkCall(event.hash, event.code)
     }
 
     internal fun completeVkCallRecovery() {
@@ -1622,13 +1582,13 @@ object TunnelManager {
 
         val jsHashMode = params.vkHashMode == CsqttConstants.VkAutoHash.MODE_AUTO_JS
         val jsAuthMode = params.vkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS
-        val effectiveAuthMode = if (jsAuthMode && !jsHashMode) {
-            CsqttConstants.VkAuth.MODE_CALLS
-        } else {
-            params.vkAuthMode
+        if (jsAuthMode && !jsHashMode) {
+            failStartLocked("vk_mode_error", "Режим «Авто ВК» требует режим хешей «Авто ВК»")
+            return
         }
+        val effectiveAuthMode = params.vkAuthMode
         if (hashList.isEmpty() && !jsHashMode) {
-            failStartLocked("hash_error", "Ошибка: Хеш не указан")
+            failStartLocked("hash_error", "Ошибка: не удалось получить VK-звонки")
             return
         }
         if (jsHashMode && params.vkAccessToken.isBlank()) {
@@ -3023,7 +2983,7 @@ data class TunnelParams(
     val generationId: Long = 0,
     val sessionSalt: String = "",
     val allowHashRedistribution: Boolean = false,
-    val vkHashMode: String = CsqttConstants.VkAutoHash.MODE_MANUAL,
+    val vkHashMode: String = CsqttConstants.VkAutoHash.MODE_AUTO_API,
     val vkAccessToken: String = "",
     val customTurnIps: String = "",
 )

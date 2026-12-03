@@ -43,6 +43,16 @@ pub(crate) async fn group_clients_get(
             };
             let (active_sessions, live) = live_presence(&state.app.sessions, password);
             let (last_online, _) = protocol::presence_view(entry.last_online, live, current);
+            let (link, link_error) = match make_entry_link(
+                &host,
+                client_peer_port,
+                password,
+                effective_vk_token,
+                effective_vk_user_id,
+            ) {
+                Ok(link) => (link, String::new()),
+                Err(message) => (String::new(), message.to_owned()),
+            };
             ClientInfo {
                 password: password.clone(),
                 down: entry.down_bytes,
@@ -53,7 +63,6 @@ pub(crate) async fn group_clients_get(
                 last_online,
                 presence_window_secs: protocol::PRESENCE_WINDOW_SECS,
                 server_now: current,
-                vk_hash: entry.vk_hash.clone(),
                 ports: entry.ports.clone(),
                 ip: if entry.ip.is_empty() {
                     "10.66.67.3".to_string()
@@ -61,20 +70,13 @@ pub(crate) async fn group_clients_get(
                     entry.ip.clone()
                 },
                 name: entry.name.clone(),
-                vk_hashes: entry.vk_hashes.clone(),
-                vk_token: entry.vk_token_enabled,
                 peer_port: client_peer_port,
                 local_port: entry.local_port,
                 group_id: entry.group_id.clone(),
                 routing_rule_id: entry.routing_rule_id.clone(),
-                link: make_entry_link(
-                    &host,
-                    client_peer_port,
-                    password,
-                    entry,
-                    effective_vk_token,
-                    effective_vk_user_id,
-                ),
+                link,
+                link_error,
+                has_group_vk_token: group_vk_credentials(&id, &db).is_some(),
                 sub_uuid: entry.sub_uuid.clone(),
                 workers: entry.workers,
             }
@@ -90,6 +92,8 @@ pub(crate) struct GroupInfo {
     pub(crate) routing_rule_id: String,
     pub(crate) sub_uuid: String,
     pub(crate) vk_token_user_id: String,
+    #[serde(default)]
+    pub(crate) has_group_vk_token: bool,
     pub(crate) member_count: usize,
     pub(crate) up: i64,
     pub(crate) down: i64,
@@ -118,6 +122,7 @@ pub(crate) async fn groups_get(State(state): State<WebState>) -> Response {
             routing_rule_id: group.routing_rule_id.clone(),
             sub_uuid: group.sub_uuid.clone(),
             vk_token_user_id: group.vk_token_user_id.clone().unwrap_or_default(),
+            has_group_vk_token: group_vk_credentials(&group.id, &db).is_some(),
             member_count,
             up,
             down,
@@ -131,6 +136,8 @@ pub(crate) async fn groups_get(State(state): State<WebState>) -> Response {
 pub(crate) struct CreateGroupRequest {
     pub(crate) name: String,
     #[serde(default)]
+    pub(crate) vk_token: Option<String>,
+    #[serde(default)]
     pub(crate) vk_token_user_id: Option<String>,
 }
 
@@ -142,13 +149,28 @@ pub(crate) async fn groups_create(
     if name.is_empty() || name.len() > 64 {
         return (StatusCode::BAD_REQUEST, "invalid group name").into_response();
     }
-    let vk_token_user_id = match request.vk_token_user_id.as_deref() {
-        Some(raw) => match normalize_vk_user_id(raw) {
-            Ok(user_id) => user_id,
+    // An explicit empty token on create is the same as no token: there is
+    // nothing to clear yet. The user id is only meaningful as a pair.
+    let vk_token = match request.vk_token.as_deref() {
+        Some(raw) => match normalize_vk_access_token(raw) {
+            Ok(token) if !token.is_empty() => Some(token),
+            Ok(_) => None,
             Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
         },
         None => None,
     };
+    let vk_token_user_id = if vk_token.is_some() {
+        match request.vk_token_user_id.as_deref() {
+            Some(raw) => match normalize_vk_user_id(raw) {
+                Ok(user_id) => user_id,
+                Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+            },
+            None => None,
+        }
+    } else {
+        None
+    };
+    let has_group_vk_token = vk_token.is_some();
     let id = format!("grp_{}", random_token(8));
     let group = ClientGroup {
         id: id.clone(),
@@ -156,25 +178,36 @@ pub(crate) async fn groups_create(
         routing_rule_id: String::new(),
         sub_uuid: model::random_uuid_v4(),
         workers: None,
-        vk_token: None,
+        vk_token,
         vk_token_user_id,
-        vk_hashes: None,
     };
+    // The token is write-only: never echo it back, not even to the panel that
+    // just saved it.
+    let response = serde_json::json!({
+        "id": group.id,
+        "name": group.name,
+        "routing_rule_id": group.routing_rule_id,
+        "sub_uuid": group.sub_uuid,
+        "has_group_vk_token": has_group_vk_token,
+        "vk_token_user_id": group.vk_token_user_id.clone().unwrap_or_default(),
+    });
     let revision = {
         let mut db = state.app.db.write().await;
-        db.groups.insert(id, group.clone());
+        db.groups.insert(id, group);
         state.app.db_persistence.submit(db.clone())
     };
     if let Err(response) = wait_for_persistence(&state, revision).await {
         return response;
     }
-    Json(group).into_response()
+    Json(response).into_response()
 }
 
 #[derive(Deserialize)]
 pub(crate) struct UpdateGroupRequest {
     pub(crate) name: Option<String>,
     pub(crate) routing_rule_id: Option<String>,
+    #[serde(default)]
+    pub(crate) vk_token: Option<String>,
     #[serde(default)]
     pub(crate) vk_token_user_id: Option<String>,
 }
@@ -184,6 +217,13 @@ pub(crate) async fn groups_update(
     Path(id): Path<String>,
     Json(request): Json<UpdateGroupRequest>,
 ) -> Response {
+    let requested_vk_token = match request.vk_token.as_deref() {
+        Some(raw) => match normalize_vk_access_token(raw) {
+            Ok(token) => Some(token),
+            Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+        },
+        None => None,
+    };
     let requested_vk_token_user_id = match request.vk_token_user_id.as_deref() {
         Some(raw) => match normalize_vk_user_id(raw) {
             Ok(user_id) => Some(user_id),
@@ -228,8 +268,23 @@ pub(crate) async fn groups_update(
             if let Some(r_id) = request.routing_rule_id {
                 group.routing_rule_id = r_id;
             }
-            if let Some(user_id) = requested_vk_token_user_id {
-                group.vk_token_user_id = user_id;
+            match requested_vk_token {
+                // An explicit empty token clears both halves of the pair: a
+                // user id without a token would silently fall back to the
+                // global owner.
+                Some(token) if token.is_empty() => {
+                    group.vk_token = None;
+                    group.vk_token_user_id = None;
+                }
+                Some(token) => {
+                    group.vk_token = Some(token);
+                    group.vk_token_user_id = requested_vk_token_user_id.flatten();
+                }
+                None => {
+                    if let Some(user_id) = requested_vk_token_user_id {
+                        group.vk_token_user_id = user_id;
+                    }
+                }
             }
         }
         // Union «до» и «после»: участники группы попадают в оба набора (их

@@ -23,8 +23,6 @@ pub(crate) struct SettingsRequest {
     pub(crate) vk_token: Option<String>,
     #[serde(default)]
     pub(crate) vk_token_user_id: Option<String>,
-    #[serde(default)]
-    pub(crate) vk_hashes: Option<String>,
 }
 
 pub(crate) async fn settings_get(State(state): State<WebState>) -> impl IntoResponse {
@@ -39,15 +37,6 @@ pub(crate) async fn settings_get(State(state): State<WebState>) -> impl IntoResp
     } else {
         dns_provider_id(&dns).unwrap_or("custom")
     };
-    let vk_hashes = if !db.vk_hashes.is_empty() {
-        db.vk_hashes.clone()
-    } else {
-        db.passwords
-            .values()
-            .find(|p| !p.vk_hashes.is_empty())
-            .map(|p| p.vk_hashes.clone())
-            .unwrap_or_default()
-    };
     Json(serde_json::json!({
         "dns_provider": provider,
         "dns_primary": primary,
@@ -55,7 +44,6 @@ pub(crate) async fn settings_get(State(state): State<WebState>) -> impl IntoResp
         "auto_restart_interval_hours": db.auto_restart_interval_hours(),
         "vk_token": db.vk_access_token,
         "vk_token_user_id": db.vk_access_token_user_id,
-        "vk_hashes": vk_hashes,
         "peer_port": state.app.listen.port()
     }))
 }
@@ -110,13 +98,6 @@ pub(crate) async fn settings_post(
         },
         None => None,
     };
-    let requested_vk_hashes = match request.vk_hashes {
-        Some(raw) => match normalize_vk_hashes(&raw) {
-            Ok(hashes) => Some(hashes),
-            Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
-        },
-        None => None,
-    };
     let requested_auto_restart_interval = request.auto_restart_interval_hours;
     let (revision, applied_dns) = {
         let mut db = state.app.db.write().await;
@@ -135,9 +116,6 @@ pub(crate) async fn settings_post(
         }
         if let Some(user_id) = requested_vk_access_token_user_id {
             db.vk_access_token_user_id = user_id.unwrap_or_default();
-        }
-        if let Some(hashes) = requested_vk_hashes {
-            db.vk_hashes = hashes;
         }
         (state.app.db_persistence.submit(db.clone()), applied_dns)
     };

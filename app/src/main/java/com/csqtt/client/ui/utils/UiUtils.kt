@@ -15,7 +15,6 @@ data class CsqttLink(
     val host: String,
     val port: Int,
     val password: String = "",
-    val hashes: List<String> = emptyList(),
     val vkAccessToken: String = "",
     val userId: String = "",
 )
@@ -125,11 +124,11 @@ private fun parseCsqttV2(uri: java.net.URI): CsqttLink? {
     val port = parameters["peer"]?.let(::decodeQueryComponent)?.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
     val password = parameters["password"]?.let(::decodeQueryComponent)?.trim().orEmpty()
     if (host.any(Char::isWhitespace) || (password.isNotEmpty() && password.any(Char::isWhitespace))) return null
-    val hashes = parameters["hashes"]?.let(::parseLinkHashes) ?: emptyList()
-    if (parameters.containsKey("hashes") && hashes.isEmpty()) return null
+    // Ручные VK-хеши удалены: ссылка с любым `hashes=` отвергается целиком, а не
+    // выпадает из разбора молча.
+    if (parameters.keys.any { it.equals("hashes", ignoreCase = true) }) return null
     val vkAccessToken = parameters["token"]?.let(::parseLinkVkAccessToken).orEmpty()
     if (parameters.containsKey("token") && vkAccessToken.isEmpty()) return null
-    if (hashes.isNotEmpty() && vkAccessToken.isNotEmpty()) return null
     // Панель присылает user_id только вместе с токеном; без токена параметр смысла не
     // имеет. Некорректный id — деградация, а не ошибка: ссылка остаётся рабочей.
     val userId = if (vkAccessToken.isEmpty()) {
@@ -141,7 +140,7 @@ private fun parseCsqttV2(uri: java.net.URI): CsqttLink? {
             ?.takeIf { it.length in 1..20 && it.all { ch -> ch in '0'..'9' } }
             .orEmpty()
     }
-    return CsqttLink(host, port, password, hashes, vkAccessToken, userId)
+    return CsqttLink(host, port, password, vkAccessToken, userId)
 }
 
 private fun parseRawQuery(rawQuery: String): Map<String, String>? {
@@ -183,16 +182,6 @@ private fun parseRawQuery(rawQuery: String): Map<String, String>? {
     return if (result.isNotEmpty()) result else null
 }
 
-private fun parseLinkHashes(rawHashes: String): List<String> {
-    val parts = rawHashes.split('+')
-    if (parts.size !in 1..6 || parts.any { it.isEmpty() }) return emptyList()
-    val hashes = parts.map { encoded ->
-        decodeQueryComponent(encoded)?.let(::stripVkUrlStatic).orEmpty()
-    }
-    if (hashes.any { it.length < 16 || it.any(Char::isWhitespace) }) return emptyList()
-    return hashes.distinct().takeIf { it.size == hashes.size }.orEmpty()
-}
-
 private fun parseLinkVkAccessToken(rawToken: String): String? {
     val token = decodeQueryComponent(rawToken)?.trim().orEmpty()
     return token.takeIf { it.isNotEmpty() && it.length <= 4096 && it.none(Char::isWhitespace) }
@@ -202,36 +191,6 @@ private fun decodeQueryComponent(value: String): String? {
     return runCatching {
         java.net.URLDecoder.decode(value.replace("+", "%2B"), Charsets.UTF_8.name())
     }.getOrNull()
-}
-
-fun stripVkUrlStatic(input: String): String {
-    var s = input.trim()
-    val lower = s.lowercase()
-    val prefixes = listOf(
-        "https://vk.com/call/join/",
-        "http://vk.com/call/join/",
-        "https://m.vk.com/call/join/",
-        "http://m.vk.com/call/join/",
-        "m.vk.com/call/join/",
-        "vk.com/call/join/",
-        "https://vk.ru/call/join/",
-        "http://vk.ru/call/join/",
-        "https://m.vk.ru/call/join/",
-        "http://m.vk.ru/call/join/",
-        "m.vk.ru/call/join/",
-        "vk.ru/call/join/"
-    )
-    for (prefix in prefixes) {
-        if (lower.startsWith(prefix)) {
-            s = s.substring(prefix.length)
-            break
-        }
-    }
-    val qIdx = s.indexOf('?')
-    if (qIdx != -1) s = s.substring(0, qIdx)
-    val hIdx = s.indexOf('#')
-    if (hIdx != -1) s = s.substring(0, hIdx)
-    return s.trimEnd('/')
 }
 
 // The server takes the password out of "GETCONF:port|password|…" (split on '|', each field trimmed) and accepts 1..128
@@ -259,14 +218,11 @@ fun formatCsqttLink(
     host: String,
     peer: Int,
     password: String,
-    hashes: List<String> = emptyList(),
     token: String = "",
     userId: String = "",
 ): String {
     val queryParts = mutableListOf("v=2", "host=$host", "peer=$peer", "password=" + java.net.URLEncoder.encode(password, Charsets.UTF_8.name()))
-    if (hashes.isNotEmpty()) {
-        queryParts.add("hashes=" + hashes.joinToString("+"))
-    } else if (token.isNotEmpty()) {
+    if (token.isNotEmpty()) {
         queryParts.add("token=$token")
         // user_id существует только в паре с токеном — без него параметр не имеет смысла.
         if (userId.isNotEmpty()) queryParts.add("user_id=$userId")

@@ -29,8 +29,6 @@
             if (tokenInput) tokenInput.value = sharedVkToken || '';
             const userIdInput = document.getElementById('hubVkUserIdInput');
             if (userIdInput) userIdInput.value = sharedVkUserId || '';
-            const hashesInput = document.getElementById('hubVkHashesInput');
-            if (hashesInput) hashesInput.value = sharedVkHashes || '';
             const workersInput = document.getElementById('hubWorkersInput');
             if (workersInput) workersInput.value = '0';
             const selectAll = document.getElementById('hubSelectAll');
@@ -77,22 +75,6 @@
             return false;
         }
 
-        async function autoSaveHubVkHashes() {
-            const input = document.getElementById('hubVkHashesInput');
-            const raw = input ? input.value.trim() : '';
-            if (raw === sharedVkHashes) return true;
-            const r = await api('/api/settings', {
-                method: 'POST',
-                body: JSON.stringify({ vk_hashes: raw })
-            });
-            if (r.ok) {
-                sharedVkHashes = raw;
-                renderHubClientsList();
-                return true;
-            }
-            return false;
-        }
-
         async function applyHubVkTokenDirect() {
             const input = document.getElementById('hubVkTokenInput');
             const token = input ? input.value.trim() : '';
@@ -104,20 +86,13 @@
                 showToast("VK токен не должен содержать пробелы и должен быть короче 4097 символов", "error");
                 return;
             }
-            await autoSaveHubVkToken();
-            promptBatchAction('token');
-        }
-
-        async function applyHubVkHashesDirect() {
-            const input = document.getElementById('hubVkHashesInput');
-            const raw = input ? input.value.trim() : '';
-            const hashes = raw.split(',').map(s => s.trim()).filter(Boolean);
-            if (!hashes.length || hashes.length > 6 || hashes.some(h => h.length < 16 || /\s/.test(h))) {
-                showToast("Укажите от 1 до 6 корректных VK-хешей через запятую (каждый от 16 символов без пробелов)", "error");
+            if (!(await autoSaveHubVkToken())) {
+                showToast("Не удалось сохранить VK токен", "error");
                 return;
             }
-            await autoSaveHubVkHashes();
-            promptBatchAction('hashes');
+            await loadClients();
+            renderHubClientsList();
+            showToast("Общий VK токен применён");
         }
 
         async function applyHubWorkersDirect() {
@@ -242,14 +217,6 @@
                 const groupName = item.groupName;
                 const link = c.link || '';
                 let badge = '';
-                const hashes = String(c.vk_hashes || c.vk_hash || '').trim();
-                if (c.vk_token) {
-                    badge = '<span class="badge active" style="font-size: 11px;">VK Токен</span>';
-                } else if (hashes) {
-                    badge = '<span class="badge active" style="font-size: 11px;">VK Хеши</span>';
-                } else {
-                    badge = '<span class="badge inactive" style="font-size: 11px;">Прямой</span>';
-                }
                 if (c.workers && c.workers >= 3) {
                     badge += ` <span class="badge active" style="font-size: 11px;">Потоки: ${c.workers}</span>`;
                 }
@@ -265,6 +232,7 @@
                             ${badge}
                         </div>
                     </div>
+                    ${link ? `
                     <div style="display: flex; gap: 8px; align-items: center;">
                         <input readonly value="${esc(link)}" style="flex: 1; height: 40px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; padding: 0 10px; background: var(--surface-hover); color: var(--text-muted); border-radius: 8px;" onclick="this.select()">
                         <button class="btn btn-ghost" style="height: 40px; width: 44px; padding: 0; display: flex; align-items: center; justify-content: center; flex-shrink: 0; border: 1px solid var(--border); border-radius: 8px;" onclick="copyHubClientLink('${esc(c.password)}', this)" title="Копировать ссылку">
@@ -273,7 +241,8 @@
                         <button class="btn btn-ghost" style="height: 40px; width: 44px; padding: 0; display: flex; align-items: center; justify-content: center; flex-shrink: 0; border: 1px solid var(--border); border-radius: 8px;" onclick="openQrModalForClient('${esc(c.password)}')" title="QR-код">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--primary);"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect><path d="M7 7h.01M17 7h.01M7 17h.01M17 17h.01"></path></svg>
                         </button>
-                    </div>
+                    </div>` : `
+                    <div style="color: var(--danger); font-size: 12px;">${esc(c.link_error || 'Ссылка клиента недоступна')}</div>`}
                 </div>
                 `;
             }).join('');
@@ -318,7 +287,7 @@
             const client = (window.clientsData || []).find(c => c.password === password);
             if (!client) return;
             const link = client.link || '';
-            if (!link) { showToast('Ссылка клиента недоступна', true); return; }
+            if (!link) { showToast(client.link_error || 'Ссылка клиента недоступна', "error"); return; }
             if (await copyToClipboard(link)) {
                 showToast("Ссылка скопирована");
                 if (btn) {
@@ -347,38 +316,7 @@
             const msgEl = document.getElementById('batchConfirmMessage');
             const submitBtn = document.getElementById('batchConfirmSubmitBtn');
 
-            if (action === 'token') {
-                const tokenVal = (document.getElementById('hubVkTokenInput')?.value || sharedVkToken || '').trim();
-                if (!tokenVal) {
-                    showToast("Укажите VK токен", "error");
-                    return;
-                }
-                titleEl.textContent = "Применить VK токен";
-                msgEl.textContent = `Включить общий VK токен для выбранных клиентов (${count} шт.)? Индивидуальные VK хеши будут очищены.`;
-                submitBtn.textContent = "Применить токен";
-                submitBtn.className = "btn btn-primary";
-            } else if (action === 'clear-token') {
-                titleEl.textContent = "Отключить VK токен";
-                msgEl.textContent = `Отключить VK токен для выбранных клиентов (${count} шт.)?`;
-                submitBtn.textContent = "Отключить токен";
-                submitBtn.className = "btn btn-danger";
-            } else if (action === 'hashes') {
-                const raw = (document.getElementById('hubVkHashesInput')?.value || sharedVkHashes || '').trim();
-                const hashes = raw.split(',').map(s => s.trim()).filter(Boolean);
-                if (!hashes.length || hashes.length > 6 || hashes.some(h => h.length < 16 || /\s/.test(h))) {
-                    showToast("Укажите от 1 до 6 корректных VK-хешей через запятую (каждый от 16 символов без пробелов)", "error");
-                    return;
-                }
-                titleEl.textContent = "Применить VK хеши";
-                msgEl.textContent = `Установить указанные VK хеши для выбранных клиентов (${count} шт.)? Флаг VK токена будет отключен.`;
-                submitBtn.textContent = "Применить хеши";
-                submitBtn.className = "btn btn-primary";
-            } else if (action === 'clear-hashes') {
-                titleEl.textContent = "Очистить VK хеши";
-                msgEl.textContent = `Очистить VK хеши для выбранных клиентов (${count} шт.)?`;
-                submitBtn.textContent = "Очистить хеши";
-                submitBtn.className = "btn btn-danger";
-            } else if (action === 'workers') {
+            if (action === 'workers') {
                 const w = parseInt(document.getElementById('hubWorkersInput')?.value || '0', 10);
                 if (isNaN(w) || w < 0 || (w > 0 && w < 3) || w > 100) {
                     showToast("Число потоков должно быть 0 или от 3 до 100", "error");
@@ -392,11 +330,6 @@
                 titleEl.textContent = "Сбросить число потоков";
                 msgEl.textContent = `Сбросить число потоков до клиентских настроек (0) для выбранных клиентов (${count} шт.)?`;
                 submitBtn.textContent = "Сбросить число потоков";
-                submitBtn.className = "btn btn-danger";
-            } else if (action === 'clear') {
-                titleEl.textContent = "Очистить параметры VK";
-                msgEl.textContent = `Очистить VK токен и VK хеши у выбранных клиентов (${count} шт.)? Они перейдут в обычный режим прямого подключения.`;
-                submitBtn.textContent = "Очистить";
                 submitBtn.className = "btn btn-danger";
             }
             currentBatchAction = action;
@@ -414,30 +347,14 @@
             submitBtn.disabled = true;
             submitBtn.textContent = "Применение...";
 
-            let hashesVal = null;
-            let tokenVal = null;
             let workersVal = null;
 
-            if (action === 'token') {
-                tokenVal = true;
-                hashesVal = '';
-            } else if (action === 'clear-token') {
-                tokenVal = false;
-            } else if (action === 'hashes') {
-                const raw = (document.getElementById('hubVkHashesInput')?.value || sharedVkHashes || '').trim();
-                hashesVal = raw.split(',').map(s => s.trim()).filter(Boolean).join(',');
-                tokenVal = false;
-            } else if (action === 'clear-hashes') {
-                hashesVal = '';
-            } else if (action === 'workers') {
+            if (action === 'workers') {
                 workersVal = parseInt(document.getElementById('hubWorkersInput')?.value || '0', 10) || 0;
             } else if (action === 'clear-workers') {
                 workersVal = 0;
                 const winp = document.getElementById('hubWorkersInput');
                 if (winp) winp.value = '0';
-            } else if (action === 'clear') {
-                tokenVal = false;
-                hashesVal = '';
             }
 
             try {
@@ -451,8 +368,6 @@
                         name: c.name || '',
                         group_id: c.group_id || '',
                         days: c.expires ? remainingDays : 0,
-                        hash: (hashesVal !== null) ? hashesVal : (c.vk_hashes || c.vk_hash || ''),
-                        vk_token: (tokenVal !== null) ? tokenVal : Boolean(c.vk_token),
                         peer_port: c.peer_port || window.serverDefaultPeerPort || 46000,
                         local_port: c.local_port || 0,
                         workers: (workersVal !== null) ? workersVal : (c.workers || 0)

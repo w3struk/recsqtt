@@ -167,7 +167,13 @@ mod secret_path {
     }
 
     fn db_with_capabilities() -> Database {
-        let mut db = Database::default();
+        let mut db = Database {
+            // The global token is set on purpose: a public subscription must
+            // never embed it, so tests also prove it stays unexposed.
+            vk_access_token: "vk1.global".to_owned(),
+            vk_access_token_user_id: "global-owner".to_owned(),
+            ..Database::default()
+        };
         db.passwords.insert(
             "client-password".to_owned(),
             PasswordEntry {
@@ -183,6 +189,8 @@ mod secret_path {
                 id: "group-1".to_owned(),
                 name: "Группа".to_owned(),
                 sub_uuid: GROUP_UUID.to_owned(),
+                vk_token: Some("vk1.group".to_owned()),
+                vk_token_user_id: Some("777".to_owned()),
                 ..Default::default()
             },
         );
@@ -301,6 +309,76 @@ mod secret_path {
                     "{uri} ссылается на /{asset} из корня"
                 );
             }
+        }
+    }
+
+    /// Публичная подписка не должна отдавать общий токен: UUID — это
+    /// capability, и общий токен по нему получил бы любой, у кого есть ссылка.
+    /// Без группового токена страница и JSON отвечают 409, даже когда общий
+    /// токен задан.
+    #[tokio::test]
+    async fn subscription_pages_refuse_the_global_token() {
+        let mut db = db_with_capabilities();
+        let group = db.groups.get_mut("group-1").unwrap();
+        group.vk_token = None;
+        group.vk_token_user_id = None;
+        assert_eq!(db.vk_access_token, "vk1.global");
+        let target = Fixture::new_with_secret(db, SECRET).await;
+
+        for (uri, user_agent) in [
+            (format!("/{SUB_UUID}/sub"), "browser"),
+            (format!("/{GROUP_UUID}/sub-group"), "browser"),
+        ] {
+            let response = target
+                .request_with_header("GET", &uri, "user-agent", user_agent)
+                .await;
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{uri}");
+            assert_eq!(
+                body_of(response).await,
+                crate::web_panel::SUBSCRIPTION_GROUP_TOKEN_REQUIRED,
+                "{uri}"
+            );
+        }
+
+        for uri in [format!("/{SUB_UUID}/json"), format!("/{GROUP_UUID}/json")] {
+            let response = target
+                .request_with_header("GET", &uri, "user-agent", "browser")
+                .await;
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{uri}");
+            let body = body_of(response).await;
+            let value: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(value["ok"], false, "{uri}");
+            assert_eq!(
+                value["error"],
+                crate::web_panel::SUBSCRIPTION_GROUP_TOKEN_REQUIRED,
+                "{uri}"
+            );
+            assert!(!body.contains("vk1.global"), "{uri} leaks the global token");
+        }
+    }
+
+    /// Успешная подписка собирает ссылку из токена группы: общий `vk1.global`
+    /// в ответ не попадает ни открытым текстом, ни в расшифрованной ссылке.
+    #[tokio::test]
+    async fn subscriptions_embed_only_the_group_token() {
+        let target = Fixture::new_with_secret(db_with_capabilities(), SECRET).await;
+
+        for uri in [format!("/{SUB_UUID}/json"), format!("/{GROUP_UUID}/json")] {
+            let response = target
+                .request_with_header("GET", &uri, "user-agent", "browser")
+                .await;
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            let body = body_of(response).await;
+            assert!(!body.contains("vk1.global"), "{uri} leaks the global token");
+            let value: Value = serde_json::from_str(&body).unwrap();
+            let link = match value.get("link").and_then(Value::as_str) {
+                Some(link) => link,
+                None => value["clients"][0]["link"].as_str().unwrap(),
+            };
+            let payload = crate::web_panel::decrypt_csqtt_link(link).expect("link must decrypt");
+            assert!(payload.contains("token=vk1.group"), "{uri}: {payload}");
+            assert!(payload.contains("user_id=777"), "{uri}: {payload}");
+            assert!(!payload.contains("vk1.global"), "{uri}: {payload}");
         }
     }
 

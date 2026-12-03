@@ -25,7 +25,6 @@ pub(crate) struct ServerExportData {
     pub(crate) vk_access_token: String,
     #[serde(default)]
     pub(crate) vk_access_token_user_id: String,
-    pub(crate) vk_hashes: String,
     pub(crate) groups: std::collections::BTreeMap<String, ClientGroup>,
     pub(crate) routing_rules: std::collections::BTreeMap<String, RoutingRule>,
     pub(crate) clients: Vec<ExportClientEntry>,
@@ -50,8 +49,6 @@ pub(crate) struct ServerImportConfig {
     #[serde(default)]
     pub(crate) vk_access_token_user_id: String,
     #[serde(default)]
-    pub(crate) vk_hashes: String,
-    #[serde(default)]
     pub(crate) groups: std::collections::BTreeMap<String, ClientGroup>,
     #[serde(default)]
     pub(crate) routing_rules: std::collections::BTreeMap<String, RoutingRule>,
@@ -66,12 +63,6 @@ pub(crate) struct ExportClientEntry {
     pub(crate) expires_at: i64,
     pub(crate) down_bytes: i64,
     pub(crate) up_bytes: i64,
-    #[serde(default)]
-    pub(crate) vk_hash: String,
-    #[serde(default)]
-    pub(crate) vk_hashes: String,
-    #[serde(default)]
-    pub(crate) vk_token_enabled: bool,
     #[serde(default)]
     pub(crate) ports: String,
     #[serde(default)]
@@ -103,9 +94,6 @@ pub(crate) async fn api_export_get(State(state): State<WebState>) -> impl IntoRe
             expires_at: entry.expires_at,
             down_bytes: entry.down_bytes,
             up_bytes: entry.up_bytes,
-            vk_hash: entry.vk_hash.clone(),
-            vk_hashes: entry.vk_hashes.clone(),
-            vk_token_enabled: entry.vk_token_enabled,
             ports: entry.ports.clone(),
             dtls_port: entry.dtls_port,
             local_port: entry.local_port,
@@ -125,7 +113,6 @@ pub(crate) async fn api_export_get(State(state): State<WebState>) -> impl IntoRe
         auto_restart_interval_hours: db.auto_restart_interval_hours,
         vk_access_token: db.vk_access_token.clone(),
         vk_access_token_user_id: db.vk_access_token_user_id.clone(),
-        vk_hashes: db.vk_hashes.clone(),
         groups: db.groups.clone(),
         routing_rules: db.routing_rules.clone(),
         clients,
@@ -205,12 +192,9 @@ pub(crate) async fn api_import_post(
                                 down_bytes: c.down_bytes,
                                 up_bytes: c.up_bytes,
                                 last_online: 0,
-                                vk_hash: c.vk_hash,
                                 ports: c.ports,
                                 is_deactivated: c.is_deactivated,
                                 name: client_name,
-                                vk_hashes: c.vk_hashes,
-                                vk_token_enabled: c.vk_token_enabled,
                                 dtls_port: c.dtls_port,
                                 wg_port: 0,
                                 local_port: c.local_port,
@@ -247,9 +231,6 @@ pub(crate) async fn api_import_post(
                 }
                 if !export.vk_access_token_user_id.is_empty() {
                     db.vk_access_token_user_id = export.vk_access_token_user_id;
-                }
-                if !export.vk_hashes.is_empty() {
-                    db.vk_hashes = export.vk_hashes;
                 }
             }
             state.app.db_persistence.submit(db.clone())

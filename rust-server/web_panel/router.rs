@@ -91,7 +91,6 @@ pub(crate) fn panel_router(app: Arc<App>) -> Router {
         .route("/api/logout_all", post(logout_all))
         .route("/api/links", get(api_links_get))
         .route("/api/links/batch-vk", post(api_links_batch_vk))
-        .route("/api/clients/{password}/vk", put(api_client_vk_update))
         .route("/api/settings/dns", post(api_settings_dns))
         .route(
             "/api/settings/restart-interval",

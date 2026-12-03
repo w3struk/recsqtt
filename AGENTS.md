@@ -390,3 +390,5 @@ https://github.com/SanityProtocol/swg-panel
 https://github.com/cacggghp/vk-turn-proxy
 https://github.com/WINGS-N/WINGSV
 https://github.com/openlibrecommunity/olcrtc - это TCP-over-WebRTC через SFU-провайдеров (`jitsi`/`telemost`/`wbstream`), с `smux` и XChaCha20-Poly1305.
+https://github.com/SpaceNeuroX/proxy-turn-vk-android
+https://github.com/ftx-dev/freeturn-android

@@ -17,8 +17,6 @@ internal suspend fun buildQuickStartIntent(context: Context): Intent? {
     return Intent(context, TunnelService::class.java).apply {
         action = QuickTunnelAction.START
         putExtra("peer", source.peer)
-        putExtra("vk_hashes", source.hashes)
-        putExtra("vk_hashes_from_link", source.hashesFromLink)
         putExtra("workers_per_hash", store.profile.workersPerHash.first())
         putExtra("port", 0)
         putExtra("sni", store.profile.sni.first())

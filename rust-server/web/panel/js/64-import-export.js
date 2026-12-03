@@ -46,7 +46,6 @@
                 filtered.auto_restart_interval_hours = data.auto_restart_interval_hours;
                 filtered.vk_access_token = data.vk_access_token;
                 filtered.vk_access_token_user_id = data.vk_access_token_user_id;
-                filtered.vk_hashes = data.vk_hashes;
             }
             return filtered;
         }

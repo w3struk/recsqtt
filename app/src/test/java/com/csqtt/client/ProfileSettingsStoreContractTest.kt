@@ -53,8 +53,8 @@ class ProfileSettingsStoreContractTest {
         }
 
         listOf(
-            "csqtt_link", "vk_hashes", "vk_hash_mode", "vk_auth_mode", "captcha_mode",
-            "captcha_solve_method", "captcha_wbv_solve_method", "vk_hash_check_results",
+            "csqtt_link", "vk_hash_mode", "vk_auth_mode", "captcha_mode",
+            "captcha_solve_method", "captcha_wbv_solve_method",
             "protocol", "sni", "obfs_mode", "turn_transport", "selected_turn_subnet",
             "custom_turn_ips", "turn_subnet_ip_limit", "selected_fingerprint",
             "active_client_ids", "vk_access_token", "vk_access_token_encrypted",
@@ -79,7 +79,7 @@ class ProfileSettingsStoreContractTest {
     @Test
     fun `SettingsStore has no profile flows setters or suffix helper`() {
         listOf(
-            "val csqttLink", "val vkHashes", "val selectedFingerprint",
+            "val csqttLink", "val selectedFingerprint",
             "val tunnelAuthSnapshot", "val profileNames",
             "suspend fun saveFingerprint", "suspend fun saveActiveProfile",
             "private fun <T> getProfileKey", "fun getProfileKey",
@@ -262,7 +262,6 @@ class ProfileSettingsStoreContractTest {
     fun `active-resolved flows use the snapshot helper`() {
         listOf(
             "val csqttLink: Flow<String>",
-            "val vkHashes: Flow<String>",
             "val workersPerHash: Flow<Int>",
             "val selectedFingerprint: Flow<String>",
             "val tunnelAuthSnapshot",

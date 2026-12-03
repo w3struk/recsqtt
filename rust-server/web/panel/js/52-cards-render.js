@@ -33,7 +33,12 @@
                         <span class="client-card-label">Потоки:</span>
                         <span class="client-card-value">${x.active_sessions}</span>
                     </div>
-                    ${x.sub_uuid ? `
+                    ${x.link_error ? `
+                    <div class="client-card-row">
+                        <span class="client-card-value" style="color: var(--danger); font-size: 12px;">${esc(x.link_error)}</span>
+                    </div>
+                    ` : ''}
+                    ${(x.sub_uuid && x.has_group_vk_token) ? `
                     <button class="btn btn-ghost client-sub-btn" onclick="event.stopPropagation(); copyClientSubLink('${x.sub_uuid}', this)" title="Скопировать ссылку подписки">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
                         <span>Скопировать ссылку подписки</span>
@@ -74,7 +79,7 @@
                         <span class="client-card-label">Потоки:</span>
                         <span class="client-card-value">${stats.active_sessions}</span>
                     </div>
-                    ${g.sub_uuid ? `
+                    ${(g.sub_uuid && g.has_group_vk_token) ? `
                     <button class="btn btn-ghost" style="width: 100%; margin-top: 8px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; padding: 7px 10px; border: 1px solid var(--primary); color: var(--primary); border-radius: 8px; font-weight: 500;" onclick="event.stopPropagation(); copyGroupSubLink('${g.sub_uuid}', this)" title="Скопировать ссылку подписки">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
                         <span>Скопировать ссылку подписки</span>

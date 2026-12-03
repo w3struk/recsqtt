@@ -105,7 +105,7 @@
             const client = (window.clientsData || []).find(c => c.password === password) || (typeof activeClient !== 'undefined' && activeClient && activeClient.password === password ? activeClient : null);
             if (!client) return;
             const link = client.link || '';
-            if (!link) { showToast('Ссылка клиента недоступна', true); return; }
+            if (!link) { showToast(client.link_error || 'Ссылка клиента недоступна', "error"); return; }
             const titleEl = document.getElementById('qrDlgTitle');
             if (titleEl) titleEl.textContent = 'QR-код: ' + (client.name || 'Клиент');
             const linkInput = document.getElementById('qrDlgLink');

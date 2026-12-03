@@ -58,7 +58,6 @@ import com.csqtt.client.TunnelAuthSnapshot
 import com.csqtt.client.TunnelConnectionStatus
 import com.csqtt.client.TunnelManager
 import com.csqtt.client.TunnelService
-import com.csqtt.client.VkHashValidationCodec
 import com.csqtt.client.newTunnelSessionId
 import com.csqtt.client.resolveConnectionSource
 import com.csqtt.client.showRaisedToast
@@ -102,8 +101,6 @@ internal fun ConnectionTab(
     val emptyProfiles = profiles.isEmpty() || !hasActiveProfile
 
     val csqttLink = tunnelAuthSettings.csqttLink
-    val vkHashes by settingsStore.profile.vkHashes.collectAsStateWithLifecycle(initialValue = "")
-    val vkHashCheckResultsJson by settingsStore.profile.vkHashCheckResults.collectAsStateWithLifecycle(initialValue = "{}")
     val workersPerHash by settingsStore.profile.workersPerHash.collectAsStateWithLifecycle(initialValue = 18)
     val sni by settingsStore.profile.sni.collectAsStateWithLifecycle(initialValue = "")
     val turnTransport by settingsStore.profile.turnTransport.collectAsStateWithLifecycle(initialValue = CsqttConstants.Tunnel.DEFAULT_TURN_TRANSPORT)
@@ -113,44 +110,18 @@ internal fun ConnectionTab(
     val captchaSolveMethod by settingsStore.profile.captchaSolveMethod.collectAsStateWithLifecycle(initialValue = "auto")
     val activeFingerprint by settingsStore.profile.selectedFingerprint.collectAsStateWithLifecycle(initialValue = CsqttConstants.Tunnel.DEFAULT_FINGERPRINT)
     val activeClientIds by settingsStore.profile.activeClientIds.collectAsStateWithLifecycle(initialValue = CsqttConstants.Tunnel.DEFAULT_CLIENT_IDS)
-    val savedHashMode by settingsStore.profile.vkHashMode.collectAsStateWithLifecycle(initialValue = ProfileSettingsStore.cachedVkHashMode)
     val savedVkAccessToken by settingsStore.profile.vkAccessToken.collectAsStateWithLifecycle(initialValue = ProfileSettingsStore.cachedVkAccessToken)
 
     var pendingStartAfterVpnPermission by remember { mutableStateOf(false) }
 
     val parsedLink = remember(csqttLink) { parseCsqttLink(csqttLink) }
-    val linkHashes = parsedLink?.hashes.orEmpty()
-    val rawManualHashes = remember(vkHashes) {
-        vkHashes.split(Regex("[,\\s\\n]+"))
-            .map(String::trim)
-            .filter { it.length >= 16 }
-            .distinct()
-    }
-    val activeManualHashes = remember(vkHashes, vkHashCheckResultsJson) {
-        VkHashValidationCodec.active(
-            rawManualHashes,
-            VkHashValidationCodec.decode(vkHashCheckResultsJson),
-        )
-    }
-    // Хеши, помеченные `Invalid`, не возвращаются в оборот: иначе мёртвый звонок
-    // снова требует капчу. Если невалидны все — список пуст, и запуск блокирует
-    // `ConnectionStartPolicy`.
-    val manualHashes = activeManualHashes
-    val accountAutoJsMode = vkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS
-    val hashSettingsLoaded = savedHashMode != null && savedVkAccessToken != null
-    val autoHashMode = accountAutoJsMode || (
-        savedHashMode != null && savedHashMode != CsqttConstants.VkAutoHash.MODE_MANUAL
-    )
+    val credentialsLoaded = savedVkAccessToken != null
     val vkTokenActive = savedVkAccessToken?.isNotBlank() == true
-    val hashesReady = hashSettingsLoaded && ConnectionStartPolicy.hasReadyVkCredentials(
-        linkHashCount = linkHashes.size,
-        autoHashMode = autoHashMode,
-        storedTokenPresent = vkTokenActive,
-        manualHashCount = manualHashes.size,
-    )
+    val credentialsReady = credentialsLoaded &&
+        ConnectionStartPolicy.hasReadyVkCredentials(storedTokenPresent = vkTokenActive)
     val startBlocker = ConnectionStartPolicy.blocker(
         linkValid = parsedLink != null,
-        hashesReady = hashesReady,
+        credentialsReady = credentialsReady,
     )
     val isValid = !emptyProfiles && startBlocker == null
 
@@ -158,8 +129,6 @@ internal fun ConnectionTab(
         Intent(context, TunnelService::class.java).apply {
             action = "START"
             putExtra("peer", source.peer)
-            putExtra("vk_hashes", source.hashes)
-            putExtra("vk_hashes_from_link", source.hashesFromLink)
             putExtra("workers_per_hash", workersPerHash)
             putExtra("port", 0)
             putExtra("sni", sni)

@@ -90,7 +90,6 @@
             .toggle-row { gap: 8px; padding: 10px; }
             .toggle-row > label:first-child { font-size: 12px; flex-shrink: 0; }
             #edit_copyLinkBtn { width: 34px; min-width: 34px; height: 34px; padding: 0 !important; gap: 0 !important; font-size: 0 !important; }
-            .vk-hashes-toggle > div > label:first-child { font-size: 12px; flex-shrink: 0; }
             .switch { width: 56px; height: 32px; }
             .slider:before { height: 26px; width: 26px; left: 3px; bottom: 3px; }
             input:checked + .slider:before { transform: translateX(24px); }
@@ -151,11 +150,6 @@
                 font-weight: 700;
                 width: 100%;
                 justify-content: space-between;
-            }
-            td[data-label="Пользователь"] .client-hash {
-                font-size: 11px;
-                width: 100%;
-                margin-top: 2px;
             }
 
             td[data-label="Действия"] {

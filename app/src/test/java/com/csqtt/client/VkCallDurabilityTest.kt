@@ -101,10 +101,9 @@ class VkCallDurabilityTest {
     fun eligibleRequiresAutoApiMode() {
         val autoApi = entry(callId = "auto-api", mode = CsqttConstants.VkAutoHash.MODE_AUTO_API)
         val autoJs = entry(callId = "auto-js", mode = CsqttConstants.VkAutoHash.MODE_AUTO_JS)
-        val manual = entry(callId = "manual", mode = CsqttConstants.VkAutoHash.MODE_MANUAL)
 
         val result = VkCallReusePolicy.eligible(
-            listOf(autoApi, autoJs, manual),
+            listOf(autoApi, autoJs),
             "fp-1",
             "",
             nowMs = 10,

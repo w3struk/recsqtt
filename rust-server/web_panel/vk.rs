@@ -1,12 +1,15 @@
 use crate::model;
-use crate::web_panel::*;
-use axum::Json;
-use axum::extract::Path;
-use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
-use axum::response::Response;
-use serde::Deserialize;
+
+/// Every VK link needs an effective token: there is no per-client switch and no
+/// direct mode. The same text is returned by the API and the subscription pages.
+pub(crate) const VK_TOKEN_MISSING: &str = "VK-токен не задан для группы или глобально";
+
+/// A capability UUID is a bearer credential for the whole page, so a public
+/// subscription must never resolve to the install-wide token: whoever has the
+/// UUID would get a credential shared by every group. Only the group's own
+/// token may be embedded.
+pub(crate) const SUBSCRIPTION_GROUP_TOKEN_REQUIRED: &str =
+    "Для публичной подписки нужен VK-токен группы; общий токен не выдаётся";
 
 pub(crate) fn normalize_vk_access_token(raw: &str) -> Result<String, &'static str> {
     let token = raw.trim();
@@ -35,24 +38,6 @@ pub(crate) fn normalize_vk_user_id(raw: &str) -> Result<Option<String>, &'static
 /// Picks the pair (token, user id) that a link must carry for a group. Mirrors
 /// the group-token-else-global rule exactly, so a group token never inherits
 /// the global user id: that would point the calls at the wrong owner.
-pub(crate) fn normalize_vk_hashes(raw: &str) -> Result<String, &'static str> {
-    let value = raw.trim();
-    if value.is_empty() {
-        return Ok(String::new());
-    }
-    if value.len() > 1024 {
-        return Err("VK hashes are too long");
-    }
-    if value.chars().any(char::is_whitespace) {
-        return Err("VK hashes must be comma-separated without spaces");
-    }
-    let hashes: Vec<_> = value.split(',').collect();
-    if hashes.len() > 6 || hashes.iter().any(|hash| hash.len() < 16) {
-        return Err("provide 1 to 6 valid VK hashes");
-    }
-    Ok(hashes.join(","))
-}
-
 pub(crate) fn effective_vk_credentials<'a>(
     group_id: &str,
     db: &'a model::Database,
@@ -65,42 +50,17 @@ pub(crate) fn effective_vk_credentials<'a>(
     (&db.vk_access_token, db.vk_access_token_user_id.as_str())
 }
 
-#[derive(Deserialize)]
-pub(crate) struct ClientVkUpdateRequest {
-    #[serde(default)]
-    pub(crate) vk_token: Option<bool>,
-    #[serde(default)]
-    pub(crate) vk_hashes: Option<String>,
-}
-
-pub(crate) async fn api_client_vk_update(
-    State(state): State<WebState>,
-    Path(password): Path<String>,
-    Json(request): Json<ClientVkUpdateRequest>,
-) -> Response {
-    let hashes = match request.vk_hashes {
-        Some(h) => match normalize_vk_hashes(&h) {
-            Ok(v) => Some(v),
-            Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
-        },
-        None => None,
-    };
-    let revision = {
-        let mut db = state.app.db.write().await;
-        let Some(entry) = db.passwords.get_mut(&password) else {
-            return (StatusCode::NOT_FOUND, "client not found").into_response();
-        };
-        if let Some(h) = hashes {
-            entry.vk_hashes = h;
-        }
-        if let Some(token_enabled) = request.vk_token {
-            entry.vk_token_enabled = token_enabled;
-        }
-        state.app.db_persistence.submit(db.clone())
-    };
-    if let Err(response) = wait_for_persistence(&state, revision).await {
-        return response;
-    }
-    let _ = refresh_credentials_report(&state).await;
-    Json(serde_json::json!({ "ok": true })).into_response()
+/// Credentials a **public** subscription page may embed: the group's own token
+/// and its own user id, never the global fallback. Group ids that no longer
+/// exist, a group without a token and an empty token all yield `None`.
+pub(crate) fn group_vk_credentials<'a>(
+    group_id: &str,
+    db: &'a model::Database,
+) -> Option<(&'a str, &'a str)> {
+    let group = db.groups.get(group_id)?;
+    let token = group
+        .vk_token
+        .as_deref()
+        .filter(|token| !token.is_empty())?;
+    Some((token, group.vk_token_user_id.as_deref().unwrap_or_default()))
 }

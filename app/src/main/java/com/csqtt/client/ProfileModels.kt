@@ -23,19 +23,15 @@ internal data class TunnelAuthSnapshot(
  * Редактируемые поля профиля в полноэкранном редакторе.
  *
  * Дефолты — состояние нового профиля (Firefox, 10 потоков, UDP, капча `auto`,
- * режимы `vkcalls`/`manual`). Кэш проверки хешей (`vk_hash_check_results`) сюда
- * не входит: сервис пишет его во время работы, и снимок формы не должен его
- * перетирать.
- *
- * `hasVkToken` только для чтения: сам токен в форму не попадает.
+ * режимы `vkcalls`/`auto_api`). `hasVkToken` только для чтения: сам токен в форму
+ * не попадает.
  */
 data class ProfileDraft(
     val id: Int = -1,
     val name: String = "",
     val link: String = "",
-    val vkHashes: String = "",
     val vkAuthMode: String = CsqttConstants.VkAuth.MODE_CALLS,
-    val vkHashMode: String = CsqttConstants.VkAutoHash.MODE_MANUAL,
+    val vkHashMode: String = CsqttConstants.VkAutoHash.MODE_AUTO_API,
     val captchaMode: String = "auto",
     val captchaSolveMethod: String = "auto",
     val captchaWbvSolveMethod: String = "auto",
@@ -94,12 +90,10 @@ data class ProfilePrepareSnapshot(
 )
 
 /**
- * Ссылка, хеши и кэш проверки хешей **явного** профиля сессии — вход
- * [resolveConnectionSourceFrom]. Отдельно от [ProfilePrepareSnapshot], потому что
- * `vk_hash_check_results` пишется сервисом во время работы и в черновик формы не входит.
+ * Ссылка **явного** профиля сессии — вход [resolveConnectionSourceFrom].
+ * Отдельно от [ProfilePrepareSnapshot], потому что читается вместе с профилем
+ * до сборки параметров запуска.
  */
 internal data class ProfileConnectionSnapshot(
     val link: String,
-    val vkHashes: String,
-    val vkHashCheckResults: String,
 )

@@ -95,7 +95,6 @@ async fn import_validates_all_rules_before_mutating_memory_or_storage() {
     .await;
     let before = target.snapshots().await;
     let mut export: Value = serde_json::from_slice(&target.export().await).unwrap();
-    export["vk_hashes"] = json!("changed-vk-hashes");
     export["dns"] = json!("1.1.1.1,1.0.0.1");
     export["dns_provider"] = json!("cloudflare");
     export["auto_restart_interval_hours"] = json!(3);
@@ -209,11 +208,8 @@ fn owner_password_entry() -> PasswordEntry {
         expires_at: 1_700_000_000,
         down_bytes: 11,
         up_bytes: 22,
-        vk_hash: "owner-hash".to_owned(),
         ports: "46000-46010".to_owned(),
         name: "Владелец".to_owned(),
-        vk_hashes: "hash_a,hash_b".to_owned(),
-        vk_token_enabled: true,
         dtls_port: 46000,
         local_port: 46001,
         group_id: "owner-group".to_owned(),
@@ -247,10 +243,7 @@ async fn export_v2_has_owner_in_clients_and_no_main_password() {
     assert_eq!(owner["expires_at"], 1_700_000_000);
     assert_eq!(owner["down_bytes"], 11);
     assert_eq!(owner["up_bytes"], 22);
-    assert_eq!(owner["vk_hash"], "owner-hash");
     assert_eq!(owner["ports"], "46000-46010");
-    assert_eq!(owner["vk_hashes"], "hash_a,hash_b");
-    assert_eq!(owner["vk_token_enabled"], true);
     assert_eq!(owner["dtls_port"], 46000);
     assert_eq!(owner["local_port"], 46001);
     assert_eq!(owner["group_id"], "owner-group");
@@ -271,6 +264,7 @@ async fn import_v2_round_trips_owner() {
     let mut export: Value = serde_json::from_slice(&source.export().await).unwrap();
     // A v2 payload may still contain the retired field; it is ignored.
     export["main_password"] = json!("InjectedOwnerPass1");
+    export["clients"][0]["vk_token_enabled"] = json!(true);
     let body = serde_json::to_vec(&json!({"import_clients": true, "config": export})).unwrap();
 
     let target = Fixture::new(Database::default()).await;

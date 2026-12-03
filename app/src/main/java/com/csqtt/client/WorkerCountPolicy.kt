@@ -20,13 +20,6 @@ internal object WorkerCountPolicy {
         return (count * CsqttConstants.Tunnel.WORKERS_PER_GROUP).coerceIn(5, CsqttConstants.Tunnel.MAX_WORKERS)
     }
 
-    fun maximumForSources(
-        linkMode: Boolean,
-        linkHashCount: Int,
-        autoHashMode: Boolean,
-        manualHashCount: Int,
-    ): Int = CsqttConstants.Tunnel.MAX_WORKERS
-
     fun defaultMaximum(): Int = CsqttConstants.Tunnel.MAX_WORKERS
 
     fun normalizeForHashes(requested: Int, hashCount: Int): Int =

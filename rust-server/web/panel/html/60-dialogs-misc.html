@@ -19,17 +19,9 @@
         </div>
     </dialog>
 
-    <dialog id="vkHashesInfoDlg">
-        <h2 style="font-size: 20px; margin-bottom: 16px;">VK хеши в ссылке</h2>
-        <p style="color: var(--text-muted); font-size: 14px; line-height: 1.6; margin: 0;">Укажите от 1 до 6 VK-хешей через запятую без пробелов. Вставляйте только сами значения хешей. Они будут добавлены в ссылку reCSQTT v2, и пользователю не придётся вводить их вручную.</p>
-        <div class="dlg-actions" style="margin-top: 24px;">
-            <button class="btn btn-primary" onclick="document.getElementById('vkHashesInfoDlg').close()">Понятно</button>
-        </div>
-    </dialog>
-
     <dialog id="vkTokenSettingsDlg">
         <h2 style="font-size: 20px; margin-bottom: 16px;">Настройка VK токенов</h2>
-        <p style="color: var(--text-muted); font-size: 14px; line-height: 1.6; margin: 0 0 18px;">Если сохранить VK токен здесь, все reCSQTT-ссылки с включённой функцией VK токена будут автоматически использовать этот общий токен.</p>
+        <p style="color: var(--text-muted); font-size: 14px; line-height: 1.6; margin: 0 0 18px;">Общий VK токен используется всеми ссылками, у которых нет токена группы. Токен группы имеет приоритет над общим. Персонального переключателя VK у клиента нет: без эффективного токена (группового или общего) ссылка не создаётся.</p>
         <div class="vk-token-paired-card">
             <div class="input-group" style="margin-bottom: 0;">
                 <label for="vkTokenSettingsInput">Бессрочный VK токен</label>

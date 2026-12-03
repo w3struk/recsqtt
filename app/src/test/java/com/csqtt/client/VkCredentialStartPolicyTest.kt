@@ -13,7 +13,6 @@ class VkCredentialStartPolicyTest {
 
     private val autoApi = CsqttConstants.VkAutoHash.MODE_AUTO_API
     private val autoJs = CsqttConstants.VkAutoHash.MODE_AUTO_JS
-    private val manual = CsqttConstants.VkAutoHash.MODE_MANUAL
     private val calls = CsqttConstants.VkAuth.MODE_CALLS
 
     @Test
@@ -43,34 +42,7 @@ class VkCredentialStartPolicyTest {
             VkCredentialStartPolicy.TOKEN_FROM_PANEL_MESSAGE,
             VkCredentialStartPolicy.blockedReason(autoJs, calls, hasToken = false),
         )
-        assertEquals(
-            VkCredentialStartPolicy.TOKEN_FROM_PANEL_MESSAGE,
-            VkCredentialStartPolicy.blockedReason(
-                manual,
-                CsqttConstants.VkAuth.MODE_AUTO_JS,
-                hasToken = false,
-            ),
-        )
         assertNull(VkCredentialStartPolicy.blockedReason(autoJs, calls, hasToken = true))
-    }
-
-    @Test
-    fun `manual mode with hashes stays available without a token`() {
-        assertNull(VkCredentialStartPolicy.blockedReason(manual, calls, hasToken = false))
-    }
-
-    @Test
-    fun `manual hashes do not authorize an auto mode`() {
-        assertEquals(
-            VkCredentialStartPolicy.TOKEN_FROM_PANEL_MESSAGE,
-            VkCredentialStartPolicy.blockedReason(autoApi, calls, hasToken = false),
-        )
-    }
-
-    @Test
-    fun `manual mode without hashes is left to the hashes blocker`() {
-        // Текст про токен здесь был бы ложью: в ручном режиме проблема — хеши.
-        assertNull(VkCredentialStartPolicy.blockedReason(manual, calls, hasToken = false))
     }
 
     @Test

@@ -39,7 +39,7 @@ mod worker;
 mod wrap;
 
 use anyhow::{Context, Result, bail};
-use auth::{VkAuth, VkHashCheck};
+use auth::VkAuth;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use captcha::CaptchaSolver;
 use clap::Parser;
@@ -94,7 +94,7 @@ struct Arguments {
     listen: String,
     #[arg(long, default_value = "", allow_hyphen_values = true)]
     vk: String,
-    #[arg(long, default_value = "manual")]
+    #[arg(long, default_value = "auto_api")]
     vk_hash_mode: String,
     #[arg(long, default_value = "")]
     peer: String,
@@ -126,8 +126,6 @@ struct Arguments {
     salt: String,
     #[arg(long, default_value = "")]
     tun_uds: String,
-    #[arg(long, default_value_t = false)]
-    validate_vk_hashes: bool,
     #[arg(long = "domain-routing", default_value_t = false)]
     domain_routing: bool,
     #[arg(long = "domain-whitelist", default_value_t = false)]
@@ -223,21 +221,13 @@ fn runtime_worker_threads_with_limit(
 }
 
 async fn run(arguments: Arguments) -> Result<i32> {
-    if arguments.validate_vk_hashes {
-        run_vk_hash_validation(&arguments).await?;
-        return Ok(EXIT_NORMAL);
+    validate_vk_auth_mode(&arguments.vk_auth_mode)?;
+    validate_vk_hash_mode(&arguments.vk_hash_mode)?;
+    let js_hash_mode = arguments.vk_hash_mode.eq_ignore_ascii_case("auto_js");
+    let js_auth_mode = arguments.vk_auth_mode.eq_ignore_ascii_case("auto_js");
+    if js_auth_mode && !js_hash_mode {
+        bail!("[КЛИЕНТ] Режим VK Auth auto_js требует режим хешей auto_js");
     }
-    let js_hash_mode = arguments.vk_hash_mode == "auto_js";
-    let mut vk_auth_mode = arguments.vk_auth_mode.clone();
-    let js_auth_mode = if vk_auth_mode == "auto_js" && !js_hash_mode {
-        crate::log_error!(
-            "[КЛИЕНТ] Предупреждение: режим Auto JS неприменим без хешей Auto JS, переключаем на vkcalls"
-        );
-        vk_auth_mode = "vkcalls".to_owned();
-        false
-    } else {
-        vk_auth_mode == "auto_js"
-    };
     if arguments.peer.is_empty() || (!js_hash_mode && arguments.vk.is_empty()) {
         bail!("[КЛИЕНТ] Нужны -peer и хеши VK");
     }
@@ -298,7 +288,7 @@ async fn run(arguments: Arguments) -> Result<i32> {
         .map(str::to_owned)
         .collect();
     let auth = Arc::new(VkAuth::new(
-        &vk_auth_mode,
+        &arguments.vk_auth_mode,
         session_profile,
         &client_ids,
         captcha.clone(),
@@ -576,6 +566,35 @@ fn should_leave_js_creator(js_hash_mode: bool, js_auth_mode: bool) -> bool {
     js_hash_mode && js_auth_mode
 }
 
+/// Режимы VK Auth, которые клиент действительно умеет обслуживать.
+const VK_AUTH_MODES: [&str; 3] = ["vkcalls", "legacy", "auto_js"];
+
+/// Неизвестный режим — ошибка запуска, а не тихое переключение на `vkcalls`:
+/// иначе опечатка в конфиге даёт другой путь авторизации молча.
+fn validate_vk_auth_mode(mode: &str) -> Result<()> {
+    if VK_AUTH_MODES
+        .iter()
+        .any(|supported| mode.eq_ignore_ascii_case(supported))
+    {
+        return Ok(());
+    }
+    bail!("[КЛИЕНТ] Неизвестный режим VK Auth: {mode} (допустимо: vkcalls, legacy, auto_js)")
+}
+
+/// Режимы хешей, которые клиент действительно умеет обслуживать.
+const VK_HASH_MODES: [&str; 2] = ["auto_api", "auto_js"];
+
+/// Опечатка в `-vk-hash-mode` не должна молча включать не-JS путь.
+fn validate_vk_hash_mode(mode: &str) -> Result<()> {
+    if VK_HASH_MODES
+        .iter()
+        .any(|supported| mode.eq_ignore_ascii_case(supported))
+    {
+        return Ok(());
+    }
+    bail!("[КЛИЕНТ] Неизвестный режим VK хешей: {mode} (допустимо: auto_api, auto_js)")
+}
+
 fn normalized_arguments() -> Vec<String> {
     std::env::args().map(normalize_cli_argument).collect()
 }
@@ -601,7 +620,6 @@ fn normalize_cli_argument(argument: String) -> String {
         "gen",
         "salt",
         "tun-uds",
-        "validate-vk-hashes",
         "domain-routing",
         "domain-whitelist",
         "direct-domains",
@@ -706,45 +724,6 @@ async fn read_vk_js_bootstrap(
     let bootstrap: vk_js_calls::Bootstrap =
         serde_json::from_slice(&decoded).context("некорректные данные Auto JS")?;
     Ok(bootstrap)
-}
-
-async fn run_vk_hash_validation(arguments: &Arguments) -> Result<()> {
-    let hashes: Vec<_> = parse_hashes(&arguments.vk)
-        .into_iter()
-        .take(MAX_VK_HASHES)
-        .collect();
-    if hashes.is_empty() {
-        bail!("[КЛИЕНТ] Нет хешей VK для проверки");
-    }
-    let client_ids: Vec<_> = arguments
-        .client_ids
-        .split(',')
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .collect();
-    for (hash, result) in auth::check_vk_hashes(&arguments.fingerprint, &client_ids, &hashes).await
-    {
-        let payload = match result {
-            VkHashCheck::Valid => serde_json::json!({
-                "hash": hash,
-                "status": "valid"
-            }),
-            VkHashCheck::Invalid { code, message } => serde_json::json!({
-                "hash": hash,
-                "status": "invalid",
-                "code": code,
-                "message": message
-            }),
-            VkHashCheck::Unavailable { message } => serde_json::json!({
-                "hash": hash,
-                "status": "unavailable",
-                "message": message
-            }),
-        };
-        println!("HASH_CHECK:{payload}");
-    }
-    Ok(())
 }
 
 /// Резолв `--peer`: один проход ладдера (повтор после полной тишины уже внутри
@@ -1053,6 +1032,45 @@ mod worker_count_tests {
             MAX_WORKERS.div_ceil(worker::WORKERS_PER_CREDENTIAL)
                 <= vk_js_calls::MAX_ACCOUNT_CREDENTIALS
         );
+    }
+
+    #[test]
+    fn vk_auth_mode_is_validated_explicitly() {
+        for mode in ["vkcalls", "legacy", "auto_js", "VKCALLS", "Auto_Js"] {
+            assert!(
+                validate_vk_auth_mode(mode).is_ok(),
+                "{mode} должен приниматься"
+            );
+        }
+        for mode in ["", "manual", "auto", "vkcalls ", "vkcalls!"] {
+            assert!(
+                validate_vk_auth_mode(mode).is_err(),
+                "{mode} должен отвергаться"
+            );
+        }
+    }
+
+    #[test]
+    fn vk_hash_mode_defaults_to_auto_api() {
+        let arguments = Arguments::try_parse_from(["csqtt-client"]).unwrap();
+        assert_eq!(arguments.vk_hash_mode, "auto_api");
+        assert_eq!(arguments.vk_auth_mode, "vkcalls");
+    }
+
+    #[test]
+    fn vk_hash_mode_is_validated_explicitly() {
+        for mode in ["auto_api", "auto_js", "AUTO_JS"] {
+            assert!(
+                validate_vk_hash_mode(mode).is_ok(),
+                "{mode} должен приниматься"
+            );
+        }
+        for mode in ["", "manual", "auto", "auto-js"] {
+            assert!(
+                validate_vk_hash_mode(mode).is_err(),
+                "{mode} должен отвергаться"
+            );
+        }
     }
 
     #[test]

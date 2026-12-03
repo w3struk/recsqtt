@@ -52,7 +52,7 @@ class ProfileEditorPolicyTest {
             "connect?v=2&host=203.0.113.7&peer=46000&password=secret&token=vk1.aBc&user_id=123456",
         )
         val fromRawLink = ProfileEditorPolicy.importedLinkModes(
-            ProfileDraft(link = rawTokenLink, vkHashMode = CsqttConstants.VkAutoHash.MODE_MANUAL),
+            ProfileDraft(link = rawTokenLink),
             importedToken = false,
         )
         org.junit.Assert.assertEquals(CsqttConstants.VkAutoHash.MODE_AUTO_API, fromRawLink.vkHashMode)
@@ -60,7 +60,7 @@ class ProfileEditorPolicyTest {
 
         val sanitizedLink = enc("connect?v=2&host=203.0.113.7&peer=46000&password=secret")
         val fromPrefill = ProfileEditorPolicy.importedLinkModes(
-            ProfileDraft(link = sanitizedLink, vkHashMode = CsqttConstants.VkAutoHash.MODE_MANUAL),
+            ProfileDraft(link = sanitizedLink),
             importedToken = true,
         )
         org.junit.Assert.assertEquals(CsqttConstants.VkAutoHash.MODE_AUTO_API, fromPrefill.vkHashMode)
@@ -68,15 +68,11 @@ class ProfileEditorPolicyTest {
     }
 
     @Test
-    fun `link hashes win over token when choosing modes`() {
-        val linkWithHashesAndToken = enc(
-            "connect?v=2&host=203.0.113.7&peer=46000&hashes=abcdefghijklmnop1&token=vk1.aBc&user_id=1",
+    fun `link with manual hashes is not a savable import`() {
+        val linkWithHashes = enc(
+            "connect?v=2&host=203.0.113.7&peer=46000&hashes=abcdefghijklmnop1",
         )
-        val result = ProfileEditorPolicy.importedLinkModes(
-            ProfileDraft(link = linkWithHashesAndToken, vkHashMode = CsqttConstants.VkAutoHash.MODE_MANUAL),
-            importedToken = false,
-        )
-        org.junit.Assert.assertEquals(CsqttConstants.VkAutoHash.MODE_MANUAL, result.vkHashMode)
+        org.junit.Assert.assertFalse(ProfileEditorPolicy.canSave(linkWithHashes))
     }
 
     @Test
@@ -97,9 +93,8 @@ class ProfileEditorPolicyTest {
         val base = ProfileDraft(link = link)
         val changes = listOf(
             base.copy(link = enc("connect?v=2&host=203.0.113.8&peer=46000&password=pass")),
-            base.copy(vkHashes = "hash-one"),
             base.copy(vkAuthMode = CsqttConstants.VkAuth.MODE_AUTO_JS),
-            base.copy(vkHashMode = CsqttConstants.VkAutoHash.MODE_AUTO_API),
+            base.copy(vkHashMode = CsqttConstants.VkAutoHash.MODE_AUTO_JS),
             base.copy(captchaMode = "wv"),
             base.copy(captchaSolveMethod = "manual"),
             base.copy(captchaWbvSolveMethod = "manual"),

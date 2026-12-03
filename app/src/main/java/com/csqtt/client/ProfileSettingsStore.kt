@@ -55,7 +55,6 @@ class ProfileSettingsStore internal constructor(
 
         private val PROFILE_NAME = stringPreferencesKey("profile_name")
         private val CSQTT_LINK = stringPreferencesKey("csqtt_link")
-        private val VK_HASHES = stringPreferencesKey("vk_hashes")
         private val WORKERS_PER_HASH = intPreferencesKey("workers_per_hash")
         private val PROTOCOL = stringPreferencesKey("protocol")
         private val LISTEN_PORT = intPreferencesKey("listen_port")
@@ -78,19 +77,16 @@ class ProfileSettingsStore internal constructor(
 
         private val SELECTED_FINGERPRINT = stringPreferencesKey("selected_fingerprint")
         private val ACTIVE_CLIENT_IDS = stringPreferencesKey("active_client_ids")
-        private val VK_HASH_CHECK_RESULTS = stringPreferencesKey("vk_hash_check_results")
 
         /** Все профильные ключи, которые `deleteProfile` вычищает для удалённого ID. */
         private val PROFILE_STRING_KEYS = listOf(
             PROFILE_NAME,
             CSQTT_LINK,
-            VK_HASHES,
             VK_HASH_MODE,
             VK_AUTH_MODE,
             CAPTCHA_MODE,
             CAPTCHA_SOLVE_METHOD,
             CAPTCHA_WBV_SOLVE_METHOD,
-            VK_HASH_CHECK_RESULTS,
             PROTOCOL,
             SNI,
             OBFS_MODE,
@@ -105,9 +101,6 @@ class ProfileSettingsStore internal constructor(
             VK_ACCESS_TOKEN_USER_ID,
         )
         private val PROFILE_INT_KEYS = listOf(WORKERS_PER_HASH, LISTEN_PORT)
-
-        @Volatile
-        internal var cachedVkHashMode: String? = null
 
         @Volatile
         internal var cachedVkAccessToken: String? = null
@@ -132,7 +125,7 @@ class ProfileSettingsStore internal constructor(
             val newName = "${baseKey.name}_$profile"
             @Suppress("UNCHECKED_CAST")
             return when (baseKey) {
-                VK_HASHES, PROTOCOL, SNI, VK_AUTH_MODE, OBFS_MODE, TURN_TRANSPORT, CAPTCHA_MODE, CAPTCHA_SOLVE_METHOD, CAPTCHA_WBV_SOLVE_METHOD, CSQTT_LINK, SELECTED_FINGERPRINT, ACTIVE_CLIENT_IDS, VK_HASH_MODE, VK_ACCESS_TOKEN, VK_ACCESS_TOKEN_ENCRYPTED, VK_ACCESS_TOKEN_USER_ID, VK_HASH_CHECK_RESULTS, CUSTOM_TURN_IPS, SELECTED_TURN_SUBNET -> stringPreferencesKey(newName) as Preferences.Key<T>
+                PROTOCOL, SNI, VK_AUTH_MODE, OBFS_MODE, TURN_TRANSPORT, CAPTCHA_MODE, CAPTCHA_SOLVE_METHOD, CAPTCHA_WBV_SOLVE_METHOD, CSQTT_LINK, SELECTED_FINGERPRINT, ACTIVE_CLIENT_IDS, VK_HASH_MODE, VK_ACCESS_TOKEN, VK_ACCESS_TOKEN_ENCRYPTED, VK_ACCESS_TOKEN_USER_ID, CUSTOM_TURN_IPS, SELECTED_TURN_SUBNET -> stringPreferencesKey(newName) as Preferences.Key<T>
                 WORKERS_PER_HASH, LISTEN_PORT -> intPreferencesKey(newName) as Preferences.Key<T>
                 else -> stringPreferencesKey(newName) as Preferences.Key<T>
             }
@@ -232,9 +225,6 @@ class ProfileSettingsStore internal constructor(
     val csqttLink: Flow<String> = dataStore.data.map { prefs ->
         prefs[getProfileKey(CSQTT_LINK, activeProfileOf(prefs))] ?: ""
     }
-    val vkHashes: Flow<String> = dataStore.data.map { prefs ->
-        prefs[getProfileKey(VK_HASHES, activeProfileOf(prefs))] ?: ""
-    }
     val workersPerHash: Flow<Int> = dataStore.data.map { prefs ->
         normalizedWorkers(prefs[getProfileKey(WORKERS_PER_HASH, activeProfileOf(prefs))])
     }
@@ -295,9 +285,6 @@ class ProfileSettingsStore internal constructor(
     val activeClientIds: Flow<String> = dataStore.data.map { prefs ->
         prefs[getProfileKey(ACTIVE_CLIENT_IDS, activeProfileOf(prefs))]
             ?: CsqttConstants.Tunnel.DEFAULT_CLIENT_IDS
-    }
-    val vkHashCheckResults: Flow<String> = dataStore.data.map { prefs ->
-        prefs[getProfileKey(VK_HASH_CHECK_RESULTS, activeProfileOf(prefs))] ?: "{}"
     }
 
     // --- Снимковые читатели ---
@@ -363,16 +350,14 @@ class ProfileSettingsStore internal constructor(
         dataStore.data.first()[getProfileKey(VK_ACCESS_TOKEN_USER_ID, profile)] ?: ""
 
     /**
-     * Ссылка и хеши явного профиля сессии. `null`, если профиля больше нет в
-     * реестре: читать его настройки тогда бессмысленно.
+     * Ссылка явного профиля сессии. `null`, если профиля больше нет в реестре:
+     * читать его настройки тогда бессмысленно.
      */
     internal suspend fun connectionSnapshot(profile: Int): ProfileConnectionSnapshot? {
         val prefs = dataStore.data.first()
         if (profile !in profileIdsOf(prefs)) return null
         return ProfileConnectionSnapshot(
             link = prefs[getProfileKey(CSQTT_LINK, profile)] ?: "",
-            vkHashes = prefs[getProfileKey(VK_HASHES, profile)] ?: "",
-            vkHashCheckResults = prefs[getProfileKey(VK_HASH_CHECK_RESULTS, profile)] ?: "{}",
         )
     }
 
@@ -418,23 +403,6 @@ class ProfileSettingsStore internal constructor(
         }
     }
 
-    suspend fun saveVkHashCheckResults(profile: Int, resultsJson: String) {
-        editForProfile(profile) { prefs ->
-            prefs[getProfileKey(VK_HASH_CHECK_RESULTS, profile)] = resultsJson
-        }
-    }
-
-    suspend fun invalidateVkHash(profile: Int, hash: String) {
-        val normalized = hash.trim()
-        if (normalized.isEmpty()) return
-        editForProfile(profile) { prefs ->
-            val key = getProfileKey(VK_HASH_CHECK_RESULTS, profile)
-            val results = VkHashValidationCodec.decode(prefs[key] ?: "{}") +
-                (normalized to VkHashValidationStatus.Invalid)
-            prefs[key] = VkHashValidationCodec.encode(results)
-        }
-    }
-
     suspend fun saveCsqttParticipantLink(profile: Int, link: String) {
         val trimmed = link.trim()
         // Убрать ссылку можно только удалением профиля; пустая запись отвергается.
@@ -447,8 +415,9 @@ class ProfileSettingsStore internal constructor(
     /**
      * Импорт ссылки в явный профиль: `token`/`user_id` уходят в хранилище
      * (токен — шифрованно), а ссылка переписывается без них. Ссылка без `token`
-     * очищает сохранённые креды — это осознанный импорт, а не правка поля.
-     * Возвращает `false` для невалидной ссылки, ничего не записывая.
+     * не очищает сохранённые креды: панель tokenless-ссылки не выпускает, а
+     * импорт не должен отзывать доступ. Возвращает `false` для невалидной ссылки,
+     * ничего не записывая.
      */
     suspend fun importCsqttLink(profile: Int, raw: String): Boolean {
         val decision = VkLinkImportPolicy.decide(raw) ?: return false
@@ -464,31 +433,16 @@ class ProfileSettingsStore internal constructor(
         }
     }
 
-    suspend fun saveParticipantTunnelSettings(profile: Int, vkHashes: String, workersPerHash: Int) {
-        editForProfile(profile) { prefs ->
-            prefs[getProfileKey(VK_HASHES, profile)] = vkHashes
-            prefs[getProfileKey(WORKERS_PER_HASH, profile)] =
-                WorkerCountPolicy.normalize(workersPerHash, maximum = CsqttConstants.Tunnel.MAX_WORKERS)
-        }
-    }
-
     suspend fun saveVkAuthMode(profile: Int, mode: String) {
         editForProfile(profile) { prefs ->
             val normalized = normalizeVkModeSelection(
                 requestedAuthMode = mode,
                 requestedHashMode = null,
-                hasVkToken = false,
             ).authMode
             prefs[getProfileKey(VK_AUTH_MODE, profile)] = normalized
             prefs[getProfileKey(VK_HASH_MODE, profile)] = vkHashModeForAuthMode(
                 requestedAuthMode = normalized,
                 currentHashMode = prefs[getProfileKey(VK_HASH_MODE, profile)],
-                hasVkToken = readSecret(
-                    prefs,
-                    VK_ACCESS_TOKEN_ENCRYPTED,
-                    VK_ACCESS_TOKEN,
-                    profile,
-                ).isNotBlank(),
             )
         }
     }
@@ -500,12 +454,6 @@ class ProfileSettingsStore internal constructor(
             val selection = normalizeVkModeSelection(
                 requestedAuthMode = nextAuthMode,
                 requestedHashMode = mode,
-                hasVkToken = readSecret(
-                    prefs,
-                    VK_ACCESS_TOKEN_ENCRYPTED,
-                    VK_ACCESS_TOKEN,
-                    profile,
-                ).isNotBlank(),
             )
             prefs[getProfileKey(VK_AUTH_MODE, profile)] = selection.authMode
             prefs[getProfileKey(VK_HASH_MODE, profile)] = selection.hashMode
@@ -658,9 +606,7 @@ class ProfileSettingsStore internal constructor(
             prefs[PROFILE_IDS] = ProfileRegistryPolicy.formatIds(ids + id)
             prefs[NEXT_PROFILE_ID] = id + 1
             prefs[ACTIVE_PROFILE] = id
-            val hasToken = decision.token.isNotEmpty() ||
-                !imported?.token.isNullOrEmpty()
-            writeProfileFields(prefs, id, draft, decision, hasToken)
+            writeProfileFields(prefs, id, draft, decision)
             writeImportedCredentials(
                 prefs,
                 id,
@@ -691,15 +637,7 @@ class ProfileSettingsStore internal constructor(
     ): Boolean {
         val decision = VkLinkImportPolicy.decide(draft.link) ?: return false
         return editForProfile(profile) { prefs ->
-            val hasToken = decision.token.isNotEmpty() ||
-                !imported?.token.isNullOrEmpty() ||
-                readSecret(
-                    prefs,
-                    VK_ACCESS_TOKEN_ENCRYPTED,
-                    VK_ACCESS_TOKEN,
-                    profile,
-                ).isNotBlank()
-            writeProfileFields(prefs, profile, draft, decision, hasToken)
+            writeProfileFields(prefs, profile, draft, decision)
             writeImportedCredentials(prefs, profile, decision, imported)
         }
     }
@@ -831,7 +769,6 @@ class ProfileSettingsStore internal constructor(
         profile: Int,
         draft: ProfileDraft,
         decision: VkLinkImportPolicy.Decision,
-        hasVkToken: Boolean,
     ) {
         val trimmedName = draft.name.trim()
         if (trimmedName.isEmpty() || trimmedName == ProfileEditorPolicy.defaultName(profile)) {
@@ -840,11 +777,9 @@ class ProfileSettingsStore internal constructor(
             prefs[getProfileKey(PROFILE_NAME, profile)] = trimmedName
         }
         prefs[getProfileKey(CSQTT_LINK, profile)] = decision.sanitizedLink
-        prefs[getProfileKey(VK_HASHES, profile)] = draft.vkHashes
         val selection = normalizeVkModeSelection(
             requestedAuthMode = draft.vkAuthMode,
             requestedHashMode = draft.vkHashMode,
-            hasVkToken = hasVkToken,
         )
         prefs[getProfileKey(VK_AUTH_MODE, profile)] = selection.authMode
         prefs[getProfileKey(VK_HASH_MODE, profile)] = selection.hashMode
@@ -904,8 +839,8 @@ class ProfileSettingsStore internal constructor(
 
     /**
      * Внешний импорт идёт мимо редактора, поэтому режимы VK выбираются тем же
-     * правилом: ссылка с токеном и без хешей включает авто-режим API. Иначе
-     * профиль 0 сохранился бы в ручном режиме без единого хеша и не подключился.
+     * правилом: ссылка с токеном включает авто-режим API. Иначе профиль 0
+     * сохранился бы без рабочего режима и не подключился.
      */
     private fun applyImportedLinkModes(
         prefs: MutablePreferences,
@@ -933,10 +868,6 @@ class ProfileSettingsStore internal constructor(
         prefs[getProfileKey(CSQTT_LINK, profile)] = decision.sanitizedLink
         if (decision.token.isNotEmpty()) {
             putCredentials(prefs, profile, decision.token, decision.userId)
-        } else {
-            prefs.remove(getProfileKey(VK_ACCESS_TOKEN_ENCRYPTED, profile))
-            prefs.remove(getProfileKey(VK_ACCESS_TOKEN, profile))
-            prefs.remove(getProfileKey(VK_ACCESS_TOKEN_USER_ID, profile))
         }
     }
 
@@ -980,7 +911,6 @@ class ProfileSettingsStore internal constructor(
         id = profile,
         name = profileNameOf(prefs, profile),
         link = prefs[getProfileKey(CSQTT_LINK, profile)] ?: "",
-        vkHashes = prefs[getProfileKey(VK_HASHES, profile)] ?: "",
         vkAuthMode = normalizedAuthMode(prefs[getProfileKey(VK_AUTH_MODE, profile)]),
         vkHashMode = normalizedHashMode(prefs[getProfileKey(VK_HASH_MODE, profile)]),
         captchaMode = prefs[getProfileKey(CAPTCHA_MODE, profile)] ?: "auto",
@@ -1029,7 +959,7 @@ class ProfileSettingsStore internal constructor(
     private fun normalizedHashMode(raw: String?): String = when (raw) {
         "auto", CsqttConstants.VkAutoHash.MODE_AUTO_API -> CsqttConstants.VkAutoHash.MODE_AUTO_API
         CsqttConstants.VkAutoHash.MODE_AUTO_JS -> CsqttConstants.VkAutoHash.MODE_AUTO_JS
-        else -> CsqttConstants.VkAutoHash.MODE_MANUAL
+        else -> CsqttConstants.VkAutoHash.MODE_AUTO_API
     }
 
     private fun normalizedObfsMode(raw: String?): String =
@@ -1095,7 +1025,6 @@ class ProfileSettingsStore internal constructor(
         }
         if (uiCacheStarted.compareAndSet(false, true)) {
             CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
-                launch { vkHashMode.collect { cachedVkHashMode = it } }
                 launch { vkAccessToken.collect { cachedVkAccessToken = it } }
                 launch { obfsMode.collect { cachedObfsMode = it } }
                 launch { turnTransport.collect { cachedTurnTransport = it } }

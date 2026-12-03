@@ -1,29 +1,6 @@
 use crate::web_panel::*;
 
 #[test]
-fn vk_hashes_accept_empty_or_one_to_six_values() {
-    assert_eq!(normalize_vk_hashes("").unwrap(), "");
-    for count in 1..=6 {
-        let hashes = (1..=count)
-            .map(|index| format!("abcdefghijklmnop{index}"))
-            .collect::<Vec<_>>()
-            .join(",");
-        assert_eq!(normalize_vk_hashes(&hashes).unwrap(), hashes);
-    }
-}
-
-#[test]
-fn vk_hashes_reject_spaces_short_values_and_more_than_six() {
-    assert!(normalize_vk_hashes("abcdefghijklmnop, abcdefghijklmnop").is_err());
-    assert!(normalize_vk_hashes("short").is_err());
-    let seven = (1..=7)
-        .map(|index| format!("abcdefghijklmnop{index}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    assert!(normalize_vk_hashes(&seven).is_err());
-}
-
-#[test]
 fn vk_token_accepts_one_compact_value_or_empty() {
     assert_eq!(
         normalize_vk_access_token("  vk1.token-_%2B  ").unwrap(),
@@ -97,4 +74,63 @@ fn effective_vk_credentials_pair_group_token_with_its_own_user_id() {
         },
     );
     assert_eq!(effective_vk_credentials("g3", &db), ("group-token-3", ""));
+}
+
+#[test]
+fn group_vk_credentials_never_fall_back_to_the_global_token() {
+    let mut db = crate::model::Database {
+        vk_access_token: "global-token".to_owned(),
+        vk_access_token_user_id: "100".to_owned(),
+        ..Default::default()
+    };
+    // No group at all, an ungrouped client and a group without a token all
+    // yield nothing: a public UUID must not resolve to the shared credential.
+    assert_eq!(group_vk_credentials("", &db), None);
+    assert_eq!(group_vk_credentials("missing", &db), None);
+    db.groups.insert(
+        "g1".to_owned(),
+        crate::model::ClientGroup {
+            id: "g1".to_owned(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(group_vk_credentials("g1", &db), None);
+
+    // An explicitly empty token is the same as absent.
+    db.groups.insert(
+        "g2".to_owned(),
+        crate::model::ClientGroup {
+            id: "g2".to_owned(),
+            vk_token: Some(String::new()),
+            vk_token_user_id: Some("200".to_owned()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(group_vk_credentials("g2", &db), None);
+
+    db.groups.insert(
+        "g3".to_owned(),
+        crate::model::ClientGroup {
+            id: "g3".to_owned(),
+            vk_token: Some("group-token".to_owned()),
+            vk_token_user_id: Some("300".to_owned()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        group_vk_credentials("g3", &db),
+        Some(("group-token", "300"))
+    );
+
+    // A group token without its own user id degrades to an empty id; the
+    // global owner id must not leak through.
+    db.groups.insert(
+        "g4".to_owned(),
+        crate::model::ClientGroup {
+            id: "g4".to_owned(),
+            vk_token: Some("group-token-4".to_owned()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(group_vk_credentials("g4", &db), Some(("group-token-4", "")));
 }

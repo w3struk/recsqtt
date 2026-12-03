@@ -26,6 +26,15 @@
 
             try {
                 const targetGid = document.getElementById('newDlgGroupId').value || "";
+                const targetGroup = targetGid
+                    ? (window.groupsData || []).find(g => g.id === targetGid)
+                    : null;
+                const hasGroupToken = !!(targetGroup && targetGroup.has_group_vk_token);
+                const hasSharedToken = typeof sharedVkToken !== 'undefined' && !!sharedVkToken;
+                if (!hasGroupToken && !hasSharedToken) {
+                    showToast("Сначала задайте VK-токен: общий в настройках или групповой в группе", "error");
+                    return;
+                }
                 let name = document.getElementById('cname').value.trim();
                 if (!name) {
                     const scopeClients = (window.clientsData || []).filter(c => (c.group_id || '') === targetGid);
@@ -38,7 +47,6 @@
                         name: name,
                         group_id: targetGid,
                         days: +document.getElementById('days').value,
-                        hash: "",
                         workers: workersVal
                     })
                 });
@@ -79,6 +87,13 @@
 
             document.getElementById('edit_ip_info').textContent = c.ip || '—';
             document.getElementById('edit_traffic_info').textContent = `↑ ${size(c.up)} / ↓ ${size(c.down)}`;
+            const linkErrorEl = document.getElementById('edit_link_error');
+            if (linkErrorEl) {
+                linkErrorEl.textContent = c.link_error || '';
+                linkErrorEl.style.display = c.link_error ? 'block' : 'none';
+            }
+            const qrBtn = document.getElementById('edit_qrBtn');
+            if (qrBtn) qrBtn.disabled = !c.link;
 
             document.getElementById('edit_statusBtn').innerHTML = c.active ? 'Выкл' : 'Вкл';
 
@@ -142,18 +157,29 @@
                         name: name,
                         group_id: targetGid,
                         days: +document.getElementById('edit_days').value,
-                        hash: activeClient.vk_hashes || activeClient.vk_hash || "",
-                        vk_token: Boolean(activeClient.vk_token),
                         peer_port: activeClient.peer_port || window.serverDefaultPeerPort || 46000,
                         local_port: activeClient.local_port || 0,
                         workers: parseInt(document.getElementById('edit_workers')?.value || '0', 10) || 0
                     })
                 });
 
-                if(!r.ok) { showToast(await r.text(), "error"); } else {
-                    showToast("Изменения сохранены");
-                    document.getElementById('editDlg').close();
-                    loadClients();
+                if(!r.ok) {
+                    showToast(await r.text(), "error");
+                } else {
+                    const data = await r.json().catch(() => ({}));
+                    if (data.link_error) {
+                        const linkErrorEl = document.getElementById('edit_link_error');
+                        if (linkErrorEl) {
+                            linkErrorEl.textContent = data.link_error;
+                            linkErrorEl.style.display = 'block';
+                        }
+                        showToast(data.link_error, "error");
+                        loadClients();
+                    } else {
+                        showToast("Изменения сохранены");
+                        document.getElementById('editDlg').close();
+                        loadClients();
+                    }
                 }
             } finally { btn.textContent = 'Сохранить'; btn.disabled = false; }
         }

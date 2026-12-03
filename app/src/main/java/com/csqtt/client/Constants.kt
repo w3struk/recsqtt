@@ -114,7 +114,6 @@ object CsqttConstants {
     }
 
     object VkAutoHash {
-        const val MODE_MANUAL = "manual"
         const val MODE_AUTO_API = "auto_api"
         const val MODE_AUTO_JS = "auto_js"
 

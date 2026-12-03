@@ -131,15 +131,20 @@ pub(crate) async fn client_sub_page(
     } else {
         entry.dtls_port
     };
-    let (effective_vk_token, effective_vk_user_id) = effective_vk_credentials(&entry.group_id, &db);
-    let link = make_entry_link(
+    let (group_token, group_user_id) = match group_vk_credentials(&entry.group_id, &db) {
+        Some(credentials) => credentials,
+        None => return (StatusCode::CONFLICT, SUBSCRIPTION_GROUP_TOKEN_REQUIRED).into_response(),
+    };
+    let link = match make_entry_link(
         &host,
         client_peer_port,
         password,
-        entry,
-        effective_vk_token,
-        effective_vk_user_id,
-    );
+        group_token,
+        group_user_id,
+    ) {
+        Ok(link) => link,
+        Err(message) => return (StatusCode::CONFLICT, message).into_response(),
+    };
     let client_name = if entry.name.is_empty() {
         "Клиент".to_string()
     } else {
@@ -180,15 +185,34 @@ pub(crate) async fn client_sub_json(
     } else {
         entry.dtls_port
     };
-    let (effective_vk_token, effective_vk_user_id) = effective_vk_credentials(&entry.group_id, &db);
-    let link = make_entry_link(
+    let (group_token, group_user_id) = match group_vk_credentials(&entry.group_id, &db) {
+        Some(credentials) => credentials,
+        None => {
+            return (
+                StatusCode::CONFLICT,
+                Json(
+                    serde_json::json!({ "ok": false, "error": SUBSCRIPTION_GROUP_TOKEN_REQUIRED }),
+                ),
+            )
+                .into_response();
+        }
+    };
+    let link = match make_entry_link(
         &host,
         client_peer_port,
         password,
-        entry,
-        effective_vk_token,
-        effective_vk_user_id,
-    );
+        group_token,
+        group_user_id,
+    ) {
+        Ok(link) => link,
+        Err(message) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "ok": false, "error": message })),
+            )
+                .into_response();
+        }
+    };
     let client_name = if entry.name.is_empty() {
         "Клиент".to_string()
     } else {
@@ -239,7 +263,10 @@ pub(crate) async fn group_sub_page(
     };
 
     let host = resolve_client_host(&headers, &state).await;
-    let (effective_vk_token, effective_vk_user_id) = effective_vk_credentials(&group.id, &db);
+    let (group_token, group_user_id) = match group_vk_credentials(&group.id, &db) {
+        Some(credentials) => credentials,
+        None => return (StatusCode::CONFLICT, SUBSCRIPTION_GROUP_TOKEN_REQUIRED).into_response(),
+    };
     let mut items = Vec::new();
     for (password, entry) in &db.passwords {
         if entry.group_id == group.id {
@@ -248,14 +275,16 @@ pub(crate) async fn group_sub_page(
             } else {
                 entry.dtls_port
             };
-            let link = make_entry_link(
+            let link = match make_entry_link(
                 &host,
                 client_peer_port,
                 password,
-                entry,
-                effective_vk_token,
-                effective_vk_user_id,
-            );
+                group_token,
+                group_user_id,
+            ) {
+                Ok(link) => link,
+                Err(message) => return (StatusCode::CONFLICT, message).into_response(),
+            };
             let name = if entry.name.is_empty() {
                 "Клиент".to_string()
             } else {
@@ -307,7 +336,18 @@ pub(crate) async fn group_sub_json(
     };
 
     let host = resolve_client_host(&headers, &state).await;
-    let (effective_vk_token, effective_vk_user_id) = effective_vk_credentials(&group.id, &db);
+    let (group_token, group_user_id) = match group_vk_credentials(&group.id, &db) {
+        Some(credentials) => credentials,
+        None => {
+            return (
+                StatusCode::CONFLICT,
+                Json(
+                    serde_json::json!({ "ok": false, "error": SUBSCRIPTION_GROUP_TOKEN_REQUIRED }),
+                ),
+            )
+                .into_response();
+        }
+    };
     let mut items = Vec::new();
     for (password, entry) in &db.passwords {
         if entry.group_id == group.id {
@@ -316,14 +356,22 @@ pub(crate) async fn group_sub_json(
             } else {
                 entry.dtls_port
             };
-            let link = make_entry_link(
+            let link = match make_entry_link(
                 &host,
                 client_peer_port,
                 password,
-                entry,
-                effective_vk_token,
-                effective_vk_user_id,
-            );
+                group_token,
+                group_user_id,
+            ) {
+                Ok(link) => link,
+                Err(message) => {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(serde_json::json!({ "ok": false, "error": message })),
+                    )
+                        .into_response();
+                }
+            };
             let name = if entry.name.is_empty() {
                 "Клиент".to_string()
             } else {

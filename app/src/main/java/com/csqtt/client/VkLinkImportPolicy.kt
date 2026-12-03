@@ -9,8 +9,8 @@ import com.csqtt.client.ui.utils.parseCsqttLink
  * Ссылка из панели — транспорт кредов, а не место их хранения: всё, что пришло
  * в `token=`/`user_id=`, уходит в хранилище, а сама ссылка переписывается без
  * этих параметров. Тогда «Забыть токен» окончателен, а второго источника истины
- * не остаётся. Ссылка без токена — осознанная просьба очистить сохранённый
- * доступ, поэтому она сохраняется как есть.
+ * не остаётся. Tokenless-ссылка сохраняется как есть и не отзывает доступ:
+ * панель такие ссылки больше не выпускает, а без токена туннель не стартует.
  */
 internal object VkLinkImportPolicy {
 
@@ -18,10 +18,13 @@ internal object VkLinkImportPolicy {
         val token: String,
         val userId: String,
         val sanitizedLink: String,
-        val wipesStoredCredentials: Boolean,
     )
 
-    /** Невалидная ссылка — `null`; отсутствие токена — решение об очистке кредов. */
+    /**
+     * Невалидная ссылка — `null`. Tokenless-ссылка остаётся разбираемой (так хранится
+     * санитизированная ссылка профиля), но импорт больше не стирает сохранённый токен:
+     * без токена туннель всё равно не стартует, а старая ссылка не должна отзывать доступ.
+     */
     fun decide(raw: String): Decision? {
         val link = parseCsqttLink(raw) ?: return null
         if (link.vkAccessToken.isEmpty()) {
@@ -29,7 +32,6 @@ internal object VkLinkImportPolicy {
                 token = "",
                 userId = "",
                 sanitizedLink = raw.trim(),
-                wipesStoredCredentials = true,
             )
         }
         return Decision(
@@ -39,11 +41,9 @@ internal object VkLinkImportPolicy {
                 host = link.host,
                 peer = link.port,
                 password = link.password,
-                hashes = link.hashes,
                 token = "",
                 userId = "",
             ),
-            wipesStoredCredentials = false,
         )
     }
 

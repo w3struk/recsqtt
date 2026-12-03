@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.outlined.AltRoute
 import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -78,20 +77,15 @@ import com.csqtt.client.TunnelManager
 import com.csqtt.client.VkCallCloseUiPolicy
 import com.csqtt.client.VkCredentialStartPolicy
 import com.csqtt.client.VkCredentialUiPolicy
-import com.csqtt.client.VkHashValidationCodec
-import com.csqtt.client.VkHashValidator
 import com.csqtt.client.VkLinkImportPolicy
 import com.csqtt.client.R
 import com.csqtt.client.normalizeVkModeSelection
 import com.csqtt.client.shouldConfirmAutoJsMode
 import com.csqtt.client.ui.design.CsqttShapes
 import com.csqtt.client.ui.design.CsqttSizes
-import com.csqtt.client.ui.dialogs.HashesDialog
 import com.csqtt.client.ui.dialogs.QrScannerDialog
 import com.csqtt.client.ui.dialogs.TurnSubnetsDialog
 import com.csqtt.client.ui.tunnel.WorkersInfoDialog
-import com.csqtt.client.ui.utils.parseCsqttLink
-import com.csqtt.client.ui.utils.stripVkUrlStatic
 import com.csqtt.client.vkAuthModeForHashMode
 import com.csqtt.client.vkHashModeForAuthMode
 import kotlinx.coroutines.launch
@@ -108,12 +102,9 @@ internal fun ProfileConnectionFields(
     linkError: Boolean,
     draftHasStoredToken: Boolean,
     storedUserId: String,
-    hashCheckResultsJson: String,
-    clientIds: String,
     onDraftChange: (ProfileDraft) -> Unit,
     onLinkEdited: (String) -> Unit,
     onLinkImported: (VkLinkImportPolicy.Decision) -> Unit,
-    onHashCheckResultsChange: (String) -> Unit,
     onForgetToken: (() -> Unit)?,
     onCloseVkCalls: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -136,7 +127,6 @@ internal fun ProfileConnectionFields(
     val showCloseVkCallsAction = VkCallCloseUiPolicy.closeCallsVisible(BuildConfig.DEBUG)
 
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
-    var showHashesDialog by rememberSaveable { mutableStateOf(false) }
     var showHashModeGeneralDialog by rememberSaveable { mutableStateOf(false) }
     var showHashModeDetailDialog by rememberSaveable { mutableStateOf<String?>(null) }
     var showWorkModeGeneralDialog by rememberSaveable { mutableStateOf(false) }
@@ -160,22 +150,7 @@ internal fun ProfileConnectionFields(
         }
     }
 
-    val parsedLink = remember(draft.link) { parseCsqttLink(draft.link) }
-    val linkHashes = parsedLink?.hashes.orEmpty()
-    val hashFields = remember(draft.vkHashes) { parseHashFields(draft.vkHashes) }
-    val validationResults = remember(hashCheckResultsJson) {
-        VkHashValidationCodec.decode(hashCheckResultsJson)
-    }
-    val hashErrors = remember(hashFields) { hashInputErrors(hashFields) }
-    val effectiveAuthMode = if (linkHashes.isNotEmpty() && draft.vkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS) {
-        CsqttConstants.VkAuth.MODE_CALLS
-    } else {
-        draft.vkAuthMode
-    }
-    val accountAutoJsMode = effectiveAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS
-    val autoHashModeEffective = accountAutoJsMode ||
-        draft.vkHashMode != CsqttConstants.VkAutoHash.MODE_MANUAL
-
+    val effectiveAuthMode = draft.vkAuthMode
     val autoCaptchaEnabled = draft.captchaMode == "auto"
     val useWVCaptcha = draft.captchaMode != "rjs"
     val wbvManualMode = draft.captchaWbvSolveMethod != "auto"
@@ -199,14 +174,13 @@ internal fun ProfileConnectionFields(
     fun applyWorkMode(mode: String) {
         val selection = normalizeVkModeSelection(
             requestedAuthMode = mode,
-            requestedHashMode = vkHashModeForAuthMode(mode, draft.vkHashMode, hasStoredToken),
-            hasVkToken = hasStoredToken,
+            requestedHashMode = vkHashModeForAuthMode(mode, draft.vkHashMode),
         )
         onDraftChange(draft.copy(vkAuthMode = selection.authMode, vkHashMode = selection.hashMode))
     }
 
     fun requestWorkMode(mode: String) {
-        if (blockModeSelection(vkHashModeForAuthMode(mode, draft.vkHashMode, hasStoredToken), mode)) return
+        if (blockModeSelection(vkHashModeForAuthMode(mode, draft.vkHashMode), mode)) return
         if (shouldConfirmAutoJsMode(draft.vkAuthMode, mode, autoJsRiskAcknowledged)) {
             pendingAutoJsSelection = { applyWorkMode(mode) }
             showAutoJsRiskDialog = true
@@ -220,7 +194,6 @@ internal fun ProfileConnectionFields(
         val selection = normalizeVkModeSelection(
             requestedAuthMode = nextAuthMode,
             requestedHashMode = mode,
-            hasVkToken = hasStoredToken,
         )
         onDraftChange(draft.copy(vkAuthMode = selection.authMode, vkHashMode = selection.hashMode))
     }
@@ -380,29 +353,16 @@ internal fun ProfileConnectionFields(
                 )
             }
 
-            if (linkHashes.isNotEmpty()) {
-                Text(
-                    text = "VK хеши из ссылки: ${linkHashes.size}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            } else {
-                VkHashModeControls(
-                    draft = draft,
-                    autoHashMode = autoHashModeEffective,
-                    hasInputHashErrors = hashErrors.isNotEmpty(),
-                    hashErrorTexts = hashErrors.filter { !it.contains("короткий") },
-                    onOpenHashes = { showHashesDialog = true },
-                    onTitleInfo = { showHashModeGeneralDialog = true },
-                    onInfo = { mode -> showHashModeDetailDialog = mode },
-                    onSelected = ::requestHashMode,
-                )
-            }
+            VkHashModeControls(
+                draft = draft,
+                onTitleInfo = { showHashModeGeneralDialog = true },
+                onInfo = { mode -> showHashModeDetailDialog = mode },
+                onSelected = ::requestHashMode,
+            )
 
             val showForgetToken = showForgetTokenAction && onForgetToken != null
             val showCloseVkCalls = showCloseVkCallsAction && onCloseVkCalls != null
-            if (showCredentialUi && (hasStoredToken || linkHashes.isEmpty())) {
+            if (showCredentialUi) {
                 VkTokenStatusRow(
                     hasStoredToken = hasStoredToken,
                     storedUserId = storedUserId,
@@ -421,9 +381,7 @@ internal fun ProfileConnectionFields(
                     CsqttConstants.VkAuth.MODE_CAPTCHA to "Капча",
                     CsqttConstants.VkAuth.MODE_CALLS to "Авто",
                     CsqttConstants.VkAuth.MODE_AUTO_JS to "Авто ВК",
-                ).filterNot { (mode, _) ->
-                    linkHashes.isNotEmpty() && mode == CsqttConstants.VkAuth.MODE_AUTO_JS
-                },
+                ),
                 enabled = true,
                 indicatorProvider = { mode ->
                     when (mode) {
@@ -670,35 +628,6 @@ internal fun ProfileConnectionFields(
         )
     }
 
-    if (showHashesDialog) {
-        HashesDialog(
-            hash1 = hashFields.getOrElse(0) { "" },
-            hash2 = hashFields.getOrElse(1) { "" },
-            hash3 = hashFields.getOrElse(2) { "" },
-            hash4 = hashFields.getOrElse(3) { "" },
-            hash5 = hashFields.getOrElse(4) { "" },
-            hash6 = hashFields.getOrElse(5) { "" },
-            validationResults = validationResults,
-            onValidationResultsChange = { results ->
-                onHashCheckResultsChange(VkHashValidationCodec.encode(results))
-            },
-            onCheck = { hashes ->
-                VkHashValidator.check(context, hashes, draft.fingerprint, clientIds)
-            },
-            onAutoSave = { h1, h2, h3, h4, h5, h6 ->
-                onDraftChange(draft.copy(vkHashes = normalizeHashes(h1, h2, h3, h4, h5, h6)))
-            },
-            onSave = { h1, h2, h3, h4, h5, h6 ->
-                onDraftChange(draft.copy(vkHashes = normalizeHashes(h1, h2, h3, h4, h5, h6)))
-                showHashesDialog = false
-            },
-            onDismiss = {
-                onDraftChange(draft.copy(vkHashes = normalizeHashes(*hashFields.toTypedArray())))
-                showHashesDialog = false
-            },
-        )
-    }
-
     if (showHashModeGeneralDialog) {
         HashModeInfoDialog(mode = null, onDismiss = { showHashModeGeneralDialog = false })
     }
@@ -795,25 +724,6 @@ internal fun ProfileConnectionFields(
         )
     }
 
-}
-
-private fun parseHashFields(raw: String): List<String> {
-    val parts = raw.split(Regex("[,\\s\\n]+")).map { stripVkUrlStatic(it) }.filter { it.isNotEmpty() }
-    return List(6) { index -> parts.getOrElse(index) { "" } }
-}
-
-private fun normalizeHashes(vararg hashes: String): String = hashes
-    .map { stripVkUrlStatic(it) }
-    .filter { it.isNotBlank() && it.length >= 16 }
-    .distinct()
-    .joinToString(",")
-
-private fun hashInputErrors(hashes: List<String>): List<String> = buildList {
-    hashes.forEachIndexed { i, h ->
-        if (h.isNotBlank() && h.length < 16) add("Хеш ${i + 1} — короткий")
-    }
-    val filled = hashes.filter { it.isNotBlank() && it.length >= 16 }
-    if (filled.size != filled.distinct().size) add("Есть дубликаты хешей")
 }
 
 @Composable
@@ -1044,63 +954,20 @@ private fun CloseVkCallsDialog(
 @Composable
 private fun VkHashModeControls(
     draft: ProfileDraft,
-    autoHashMode: Boolean,
-    hasInputHashErrors: Boolean,
-    hashErrorTexts: List<String>,
-    onOpenHashes: () -> Unit,
     onTitleInfo: () -> Unit,
     onInfo: (String) -> Unit,
     onSelected: (String) -> Unit,
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (!autoHashMode) {
-            OutlinedButton(
-                onClick = onOpenHashes,
-                modifier = Modifier.fillMaxWidth().height(CsqttSizes.ControlHeight),
-                shape = CsqttShapes.Pill,
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = Color.Transparent,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                ),
-                border = BorderStroke(
-                    1.dp,
-                    if (hasInputHashErrors) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                ),
-            ) {
-                Icon(Icons.Filled.Phone, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "Ссылки VK звонков",
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-
-        if (!autoHashMode && hashErrorTexts.isNotEmpty()) {
-            Text(
-                text = hashErrorTexts.joinToString(", "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-    }
-
     CompactDropdownSetting(
         title = "Режим хешей",
         selectedKey = draft.vkHashMode,
         options = listOf(
-            CsqttConstants.VkAutoHash.MODE_MANUAL to "Ручной",
             CsqttConstants.VkAutoHash.MODE_AUTO_API to "Авто API",
             CsqttConstants.VkAutoHash.MODE_AUTO_JS to "Авто ВК",
         ),
         enabled = true,
         indicatorProvider = { mode ->
             when (mode) {
-                CsqttConstants.VkAutoHash.MODE_MANUAL -> ModeIndicator(progress = 0.78f, color = Color(0xFF43A047))
                 CsqttConstants.VkAutoHash.MODE_AUTO_API -> ModeIndicator(progress = 1.0f, color = Color(0xFF1475FD))
                 CsqttConstants.VkAutoHash.MODE_AUTO_JS -> ModeIndicator(progress = 1.0f, color = Color(0xFF1475FD))
                 else -> null
