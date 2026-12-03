@@ -12,11 +12,12 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use url::{Url, form_urlencoded};
 use uuid::Uuid;
+use zeroize::Zeroize;
 
-const VK_API_VERSION: &str = "5.285";
-const VK_APP_ID: u64 = 6287487;
-const OK_APPLICATION_KEY: &str = "CGMMEJLGDIHBABABA";
-const DEFAULT_OK_API: &str = "https://calls.okcdn.ru/fb.do";
+pub(crate) const VK_API_VERSION: &str = "5.285";
+pub(crate) const VK_APP_ID: u64 = 6287487;
+pub(crate) const OK_APPLICATION_KEY: &str = "CGMMEJLGDIHBABABA";
+pub(crate) const DEFAULT_OK_API: &str = "https://calls.okcdn.ru/fb.do";
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 pub const MAX_ACCOUNT_CREDENTIALS: usize = 15;
 
@@ -48,12 +49,18 @@ pub struct StartedCalls {
 }
 
 #[derive(Clone)]
-struct ApiSession {
-    api_url: String,
-    session_key: String,
+pub(crate) struct ApiSession {
+    pub(crate) api_url: String,
+    pub(crate) session_key: String,
 }
 
-enum RequestSite {
+impl Drop for ApiSession {
+    fn drop(&mut self) {
+        self.session_key.zeroize();
+    }
+}
+
+pub(crate) enum RequestSite {
     Vk,
     Ok,
 }
@@ -78,8 +85,8 @@ pub async fn start(
     let access_token = bootstrap.token;
     let device_id = Uuid::new_v4().to_string();
     let creator_session = open_account_session(&client, &access_token, &device_id).await?;
-    let api_url = creator_session.api_url;
-    let session_key = creator_session.session_key;
+    let api_url = creator_session.api_url.clone();
+    let session_key = creator_session.session_key.clone();
     let info = post_form(
         &client,
         &api_url,
@@ -93,7 +100,7 @@ pub async fn start(
     )
     .await
     .context("system.getInfo")?;
-    check_api_error(&info)?;
+    check_api_error(&info, RequestSite::Ok)?;
     if info.get("serverTime").is_none() {
         bail!("system.getInfo: нет serverTime");
     }
@@ -132,7 +139,7 @@ pub async fn start(
     })
     .await;
     let hash = match call {
-        Ok(call) => check_api_error(&call).and_then(|()| {
+        Ok(call) => check_api_error(&call, RequestSite::Ok).and_then(|()| {
             call.get("join_link")
                 .and_then(Value::as_str)
                 .and_then(join_hash)
@@ -191,7 +198,7 @@ impl CredentialBroker {
                 RequestSite::Ok,
             )
             .await?;
-            check_api_error(&value)?;
+            check_api_error(&value, RequestSite::Ok)?;
             Ok(value)
         })
         .await
@@ -229,7 +236,7 @@ async fn open_account_session(
     })
     .await
     .context("messages.getCallToken")?;
-    check_api_error(&token_response)?;
+    check_api_error(&token_response, RequestSite::Vk)?;
     let response = token_response
         .get("response")
         .context("messages.getCallToken: нет response")?;
@@ -240,6 +247,21 @@ async fn open_account_session(
             .and_then(Value::as_str)
             .unwrap_or(DEFAULT_OK_API),
     )?;
+    open_account_session_with_token(client, call_token, &api_url, device_id).await
+}
+
+/// OK-сессия поверх уже полученного call-token.
+///
+/// Отделено от `open_account_session`, чтобы мультизвонковый брокер мог
+/// переиспользовать один call-token для нескольких когорт: каждая когорта
+/// логинится со своим `device_id`, а VK-запрос `messages.getCallToken`
+/// остаётся один на звонок.
+pub(crate) async fn open_account_session_with_token(
+    client: &Client,
+    call_token: &str,
+    api_url: &str,
+    device_id: &str,
+) -> Result<ApiSession> {
     let session_data = serde_json::json!({
         "auth_token": call_token,
         "version": 3,
@@ -250,7 +272,7 @@ async fn open_account_session(
     let login = retry(3, || async {
         post_form(
             client,
-            &api_url,
+            api_url,
             &[
                 ("session_data", session_data.as_str()),
                 ("device_id", device_id),
@@ -268,14 +290,14 @@ async fn open_account_session(
     })
     .await
     .context("auth.anonymLogin")?;
-    check_api_error(&login)?;
+    check_api_error(&login, RequestSite::Ok)?;
     Ok(ApiSession {
-        api_url,
+        api_url: api_url.to_owned(),
         session_key: required_string(&login, "session_key")?.to_owned(),
     })
 }
 
-fn credential_fingerprint(credentials: &TurnCredentials) -> [u8; 32] {
+pub(crate) fn credential_fingerprint(credentials: &TurnCredentials) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update(credentials.username.as_bytes());
     digest.update([0]);
@@ -287,7 +309,7 @@ fn credential_fingerprint(credentials: &TurnCredentials) -> [u8; 32] {
     digest.finalize().into()
 }
 
-fn conversation_params_fields<'a>(
+pub(crate) fn conversation_params_fields<'a>(
     conversation_id: &'a str,
     session_key: &'a str,
 ) -> [(&'static str, &'a str); 5] {
@@ -325,7 +347,7 @@ impl ActiveCalls {
                         RequestSite::Ok,
                     )
                     .await?;
-                    check_api_error(&value)?;
+                    check_api_error(&value, RequestSite::Ok)?;
                     Ok(value)
                 })
                 .await
@@ -365,7 +387,7 @@ impl ActiveCalls {
                             RequestSite::Vk,
                         )
                         .await?;
-                        check_api_error(&value)?;
+                        check_api_error(&value, RequestSite::Vk)?;
                         Ok(value)
                     })
                     .await
@@ -403,7 +425,7 @@ where
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("запрос не выполнен")))
 }
 
-async fn post_form(
+pub(crate) async fn post_form(
     client: &Client,
     endpoint: &str,
     fields: &[(&str, &str)],
@@ -469,7 +491,7 @@ fn form(fields: &[(&str, &str)]) -> String {
     serializer.finish()
 }
 
-fn check_api_error(value: &Value) -> Result<()> {
+pub(crate) fn check_api_error(value: &Value, site: RequestSite) -> Result<()> {
     if let Some(error) = value.get("error")
         && !error.is_null()
         && error != false
@@ -484,6 +506,16 @@ fn check_api_error(value: &Value) -> Result<()> {
             .or_else(|| error.get("message"))
             .and_then(Value::as_str)
             .unwrap_or("API error");
+        if matches!(site, RequestSite::Vk)
+            && let Ok(code) = code.parse::<i64>()
+            && crate::vk_join::is_token_invalid_code(code)
+        {
+            return Err(crate::vk_join::TokenInvalid {
+                code,
+                message: message.to_owned(),
+            }
+            .into());
+        }
         bail!("API {code}: {message}");
     }
     if let Some(code) = value.get("error_code").and_then(json_scalar_string)
@@ -493,12 +525,22 @@ fn check_api_error(value: &Value) -> Result<()> {
             .get("error_msg")
             .and_then(Value::as_str)
             .unwrap_or("API error");
+        if matches!(site, RequestSite::Vk)
+            && let Ok(code) = code.parse::<i64>()
+            && crate::vk_join::is_token_invalid_code(code)
+        {
+            return Err(crate::vk_join::TokenInvalid {
+                code,
+                message: message.to_owned(),
+            }
+            .into());
+        }
         bail!("API {code}: {message}");
     }
     Ok(())
 }
 
-fn required_string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
+pub(crate) fn required_string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
     value
         .get(key)
         .and_then(Value::as_str)
@@ -506,7 +548,7 @@ fn required_string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
         .with_context(|| format!("нет поля {key}"))
 }
 
-fn json_scalar_string(value: &Value) -> Option<String> {
+pub(crate) fn json_scalar_string(value: &Value) -> Option<String> {
     value
         .as_str()
         .map(str::to_owned)
@@ -514,7 +556,7 @@ fn json_scalar_string(value: &Value) -> Option<String> {
         .or_else(|| value.as_u64().map(|value| value.to_string()))
 }
 
-fn validated_api_url(value: &str) -> Result<String> {
+pub(crate) fn validated_api_url(value: &str) -> Result<String> {
     let mut parsed = Url::parse(value).context("некорректный api_base_url")?;
     let host = parsed.host_str().unwrap_or_default();
     let allowed_host = host == "api.ok.ru" || host == "okcdn.ru" || host.ends_with(".okcdn.ru");
@@ -602,9 +644,12 @@ mod tests {
 
     #[test]
     fn chained_api_error_exposes_code_and_message() {
-        let error = check_api_error(&serde_json::json!({
-            "error": {"error_code": 951, "error_msg": "Call not found"}
-        }))
+        let error = check_api_error(
+            &serde_json::json!({
+                "error": {"error_code": 951, "error_msg": "Call not found"}
+            }),
+            RequestSite::Ok,
+        )
         .context("vchat.getConversationParams #1")
         .unwrap_err();
         assert_eq!(

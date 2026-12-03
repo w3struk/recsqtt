@@ -52,6 +52,9 @@ object CsqttConstants {
         const val MODE_CALLS = "vkcalls"
         const val MODE_CAPTCHA = "legacy"
         const val MODE_AUTO_JS = "auto_js"
+
+        /** Rust-контракт для гостевого авто-режима: `-vk-auth-mode auto_api`. */
+        const val MODE_AUTO_API = "auto_api"
     }
 
     object Timeouts {

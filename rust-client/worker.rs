@@ -16,6 +16,7 @@ use crate::{
     stats::Stats,
     turn::TurnRequestError,
     turn_endpoint::TurnTransportMode,
+    vk_join::TokenInvalid,
 };
 use std::{
     collections::HashSet,
@@ -277,6 +278,7 @@ pub async fn run_groups(context: Arc<GroupContext>) {
             failures: AtomicUsize::new(0),
             availability: availability[hash_index].clone(),
             exhausted: AtomicBool::new(false),
+            token_invalid: AtomicBool::new(false),
         })
     };
 
@@ -509,6 +511,9 @@ pub struct GroupCredentials {
     failures: AtomicUsize,
     availability: Arc<HashAvailability>,
     exhausted: AtomicBool,
+    /// Токен отвергнут VK/OK: новые credential-фетчи этой группы паркуются до
+    /// отмены, а живые аллокации продолжают работать.
+    token_invalid: AtomicBool,
 }
 
 struct CachedCredentials {
@@ -731,6 +736,19 @@ impl GroupCredentials {
         self.availability.unavailable.load(Ordering::Acquire)
     }
 
+    fn is_token_invalid(&self) -> bool {
+        self.token_invalid.load(Ordering::Acquire)
+    }
+
+    /// Токен не станет валидным от повторного fetch'а: ждём отмены, не крутим
+    /// цикл и не помечаем хеш недоступным — живые аллокации должны дожить.
+    async fn park_after_token_invalid(&self) {
+        tokio::select! {
+            _ = self.context.cancel.cancelled() => {}
+            _ = self.availability.cancel.cancelled() => {}
+        }
+    }
+
     fn is_exhausted(&self) -> bool {
         self.exhausted.load(Ordering::Acquire)
     }
@@ -740,6 +758,10 @@ impl GroupCredentials {
     }
 
     async fn get(&self) -> Option<CredentialLease> {
+        if self.is_token_invalid() {
+            self.park_after_token_invalid().await;
+            return None;
+        }
         if self.is_unavailable() || self.is_exhausted() {
             return None;
         }
@@ -754,6 +776,13 @@ impl GroupCredentials {
         };
         if let Some(lease) = self.state.lock().await.reserve() {
             return Some(lease);
+        }
+        // Пока ждали fetch_gate, вердикт мог прийти: не делаем ещё один запрос
+        // мёртвым токеном. Гейт отпускаем, чтобы очередь не стояла.
+        if self.is_token_invalid() {
+            drop(_fetch);
+            self.park_after_token_invalid().await;
+            return None;
         }
         // Разброс стартов, чтобы три разрешения не уходили одним залпом из
         // трёх одновременных выборок по три HTTPS-вызова VK.
@@ -844,6 +873,20 @@ impl GroupCredentials {
                 self.state.lock().await.reserve()
             }
             Err(error) => {
+                if let Some(invalid) = error.downcast_ref::<TokenInvalid>() {
+                    self.token_invalid.store(true, Ordering::Release);
+                    self.context
+                        .events
+                        .token_invalid(invalid.code, &invalid.message);
+                    crate::log_error!(
+                        "[КРЕД #{}] VK token недействителен (code {}): новые запросы credential'ов остановлены, активные аллокации продолжаются",
+                        self.credential_id,
+                        invalid.code
+                    );
+                    drop(permit);
+                    self.park_after_token_invalid().await;
+                    return None;
+                }
                 if let Some(call) = error.downcast_ref::<CallUnavailable>() {
                     self.availability.mark_unavailable();
                     self.context.events.call_unavailable(&self.hash, call.code);
@@ -2270,6 +2313,7 @@ mod tests {
             random_profile("chrome"),
             &[],
             CaptchaSolver::new("auto", CancellationToken::new()),
+            None,
             None,
         ));
         let credentials = TurnCredentials {

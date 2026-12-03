@@ -67,6 +67,7 @@ private data class ResolvedVkHashes(
     val allowWorkerRedistribution: Boolean,
     val mode: String = CsqttConstants.VkAutoHash.MODE_AUTO_API,
     val accessToken: String = "",
+    val calls: List<VkCallEntry> = emptyList(),
 )
 
 class TunnelService : Service() {
@@ -293,6 +294,7 @@ class TunnelService : Service() {
                             allowHashRedistribution = resolvedHashes.allowWorkerRedistribution,
                             vkHashMode = resolvedHashes.mode,
                             vkAccessToken = resolvedHashes.accessToken,
+                            vkJoinCalls = resolvedHashes.calls,
                         )
                         launch(Dispatchers.Main) {
                             if (isCurrentStart(requestGeneration)) startTunnel(params)
@@ -512,6 +514,7 @@ class TunnelService : Service() {
             allowHashRedistribution = resolvedHashes?.allowWorkerRedistribution == true,
             vkHashMode = resolvedHashes?.mode ?: CsqttConstants.VkAutoHash.MODE_AUTO_API,
             vkAccessToken = resolvedHashes?.accessToken.orEmpty(),
+            vkJoinCalls = resolvedHashes?.calls.orEmpty(),
         )
         if (
             params.peer.isNotEmpty() &&
@@ -555,6 +558,8 @@ class TunnelService : Service() {
                     result.hashes,
                     result.needsWorkerRedistribution,
                     mode,
+                    token,
+                    result.calls,
                 )
             }
 
@@ -574,6 +579,12 @@ class TunnelService : Service() {
     }
 
     private fun recoverUnavailableVkCall(hash: String, code: Int) {
+        // Токен отвергнут VK: ремонт остановлен. Ни бюджета замен, ни паузы,
+        // ни нового calls.start — живые звонки и реестр уже сохранены выше.
+        if (TunnelManager.isVkTokenInvalid()) {
+            TunnelManager.completeVkCallRecovery()
+            return
+        }
         if (hash.isBlank()) {
             TunnelManager.completeVkCallRecovery()
             return
@@ -729,6 +740,7 @@ class TunnelService : Service() {
                     allowHashRedistribution = resolved.allowWorkerRedistribution,
                     vkHashMode = resolved.mode,
                     vkAccessToken = resolved.accessToken,
+                    vkJoinCalls = resolved.calls,
                 )
                 launch(Dispatchers.Main) {
                     TunnelManager.start(applicationContext, next, isSwitching = true)
@@ -1577,7 +1589,8 @@ class TunnelService : Service() {
         return when (mode?.lowercase()) {
             CsqttConstants.VkAuth.MODE_CAPTCHA -> CsqttConstants.VkAuth.MODE_CAPTCHA
             CsqttConstants.VkAuth.MODE_AUTO_JS -> CsqttConstants.VkAuth.MODE_AUTO_JS
-            else -> CsqttConstants.VkAuth.MODE_CALLS
+            CsqttConstants.VkAuth.MODE_AUTO_API -> CsqttConstants.VkAuth.MODE_AUTO_API
+            else -> CsqttConstants.VkAuth.MODE_AUTO_API
         }
     }
 

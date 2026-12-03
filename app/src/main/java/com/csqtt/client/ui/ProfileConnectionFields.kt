@@ -7,11 +7,6 @@ import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -43,7 +38,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -87,7 +81,6 @@ import com.csqtt.client.ui.dialogs.QrScannerDialog
 import com.csqtt.client.ui.dialogs.TurnSubnetsDialog
 import com.csqtt.client.ui.tunnel.WorkersInfoDialog
 import com.csqtt.client.vkAuthModeForHashMode
-import com.csqtt.client.vkHashModeForAuthMode
 import kotlinx.coroutines.launch
 
 /**
@@ -129,8 +122,6 @@ internal fun ProfileConnectionFields(
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
     var showHashModeGeneralDialog by rememberSaveable { mutableStateOf(false) }
     var showHashModeDetailDialog by rememberSaveable { mutableStateOf<String?>(null) }
-    var showWorkModeGeneralDialog by rememberSaveable { mutableStateOf(false) }
-    var showWorkModeDetailDialog by rememberSaveable { mutableStateOf<String?>(null) }
     var showWorkersInfoDialog by rememberSaveable { mutableStateOf(false) }
     var showTurnTransportInfoDialog by rememberSaveable { mutableStateOf(false) }
     var showTurnSubnetsDialog by rememberSaveable { mutableStateOf(false) }
@@ -150,11 +141,6 @@ internal fun ProfileConnectionFields(
         }
     }
 
-    val effectiveAuthMode = draft.vkAuthMode
-    val autoCaptchaEnabled = draft.captchaMode == "auto"
-    val useWVCaptcha = draft.captchaMode != "rjs"
-    val wbvManualMode = draft.captchaWbvSolveMethod != "auto"
-    val isManualMode = if (draft.captchaMode == "wv") wbvManualMode else draft.captchaSolveMethod != "auto"
     val hasStoredToken = draft.hasVkToken || draftHasStoredToken
     val currentWorkers = roundToGroup(
         draft.workersPerHash.toFloat().coerceIn(5f, CsqttConstants.Tunnel.MAX_WORKERS.toFloat()),
@@ -169,24 +155,6 @@ internal fun ProfileConnectionFields(
         ) ?: return false
         vkModeBlockedMessage = reason
         return true
-    }
-
-    fun applyWorkMode(mode: String) {
-        val selection = normalizeVkModeSelection(
-            requestedAuthMode = mode,
-            requestedHashMode = vkHashModeForAuthMode(mode, draft.vkHashMode),
-        )
-        onDraftChange(draft.copy(vkAuthMode = selection.authMode, vkHashMode = selection.hashMode))
-    }
-
-    fun requestWorkMode(mode: String) {
-        if (blockModeSelection(vkHashModeForAuthMode(mode, draft.vkHashMode), mode)) return
-        if (shouldConfirmAutoJsMode(draft.vkAuthMode, mode, autoJsRiskAcknowledged)) {
-            pendingAutoJsSelection = { applyWorkMode(mode) }
-            showAutoJsRiskDialog = true
-        } else {
-            applyWorkMode(mode)
-        }
     }
 
     fun applyHashMode(mode: String) {
@@ -375,157 +343,6 @@ internal fun ProfileConnectionFields(
             }
 
             CompactDropdownSetting(
-                title = "Режим кредов",
-                selectedKey = effectiveAuthMode,
-                options = listOf(
-                    CsqttConstants.VkAuth.MODE_CAPTCHA to "Капча",
-                    CsqttConstants.VkAuth.MODE_CALLS to "Авто",
-                    CsqttConstants.VkAuth.MODE_AUTO_JS to "Авто ВК",
-                ),
-                enabled = true,
-                indicatorProvider = { mode ->
-                    when (mode) {
-                        CsqttConstants.VkAuth.MODE_CAPTCHA -> ModeIndicator(progress = 0.30f, color = Color(0xFFE53935))
-                        CsqttConstants.VkAuth.MODE_CALLS -> ModeIndicator(progress = 0.78f, color = Color(0xFF43A047))
-                        CsqttConstants.VkAuth.MODE_AUTO_JS -> ModeIndicator(progress = 1.0f, color = Color(0xFF1475FD))
-                        else -> null
-                    }
-                },
-                onTitleInfo = { showWorkModeGeneralDialog = true },
-                onInfo = { mode -> showWorkModeDetailDialog = mode },
-                onSelected = ::requestWorkMode,
-            )
-
-            AnimatedVisibility(
-                visible = draft.vkAuthMode == CsqttConstants.VkAuth.MODE_CAPTCHA,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 4.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            if (autoCaptchaEnabled) "Авто капча" else "Ручная капча",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Switch(
-                            checked = autoCaptchaEnabled,
-                            onCheckedChange = { enabled ->
-                                onDraftChange(
-                                    if (enabled) {
-                                        draft.copy(
-                                            captchaMode = "auto",
-                                            captchaSolveMethod = "auto",
-                                        )
-                                    } else {
-                                        val mode = if (useWVCaptcha) "wv" else "rjs"
-                                        draft.copy(
-                                            captchaMode = mode,
-                                            captchaSolveMethod = if (mode == "wv" && isManualMode) "manual" else "auto",
-                                        )
-                                    }
-                                )
-                            },
-                        )
-                    }
-
-                    AnimatedVisibility(
-                        visible = !autoCaptchaEnabled,
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically(),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(vertical = 4.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    "Метод обхода капчи",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ProtocolChip("WBV", useWVCaptcha) {
-                                        onDraftChange(
-                                            draft.copy(
-                                                captchaMode = "wv",
-                                                captchaSolveMethod = if (wbvManualMode) "manual" else "auto",
-                                            )
-                                        )
-                                    }
-                                    ProtocolChip("RJS", !useWVCaptcha, isError = false) {
-                                        onDraftChange(
-                                            draft.copy(
-                                                captchaMode = "rjs",
-                                                captchaSolveMethod = "auto",
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-
-                            HorizontalDivider(
-                                modifier = Modifier.padding(vertical = 4.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    "Режим обхода",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (useWVCaptcha) {
-                                        ProtocolChip("РУЧ", isManualMode, isError = false) {
-                                            onDraftChange(
-                                                draft.copy(
-                                                    captchaWbvSolveMethod = "manual",
-                                                    captchaSolveMethod = "manual",
-                                                )
-                                            )
-                                        }
-                                        ProtocolChip("АВТ", !isManualMode, isError = false) {
-                                            onDraftChange(
-                                                draft.copy(
-                                                    captchaWbvSolveMethod = "auto",
-                                                    captchaSolveMethod = "auto",
-                                                )
-                                            )
-                                        }
-                                    } else {
-                                        ProtocolChip("АВТ", selected = true, enabled = false, isError = false) {}
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            CompactDropdownSetting(
                 title = "Транспорт",
                 selectedKey = draft.turnTransport,
                 options = listOf(
@@ -635,12 +452,6 @@ internal fun ProfileConnectionFields(
         HashModeInfoDialog(mode = mode, onDismiss = { showHashModeDetailDialog = null })
     }
 
-    if (showWorkModeGeneralDialog) {
-        WorkModeInfoDialog(mode = null, onDismiss = { showWorkModeGeneralDialog = false })
-    }
-    showWorkModeDetailDialog?.let { mode ->
-        WorkModeInfoDialog(mode = mode, onDismiss = { showWorkModeDetailDialog = null })
-    }
     if (showAutoJsRiskDialog) {
         AutoVkRiskDialog(
             onAcknowledge = {

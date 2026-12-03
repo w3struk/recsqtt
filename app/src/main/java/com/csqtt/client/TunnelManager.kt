@@ -254,6 +254,13 @@ object TunnelManager {
     internal val connectionStalled = MutableStateFlow(false)
 
     /**
+     * Rust сообщил `VK_TOKEN_INVALID`: новые `calls.start` этим токеном больше не
+     * делаем, но туннель и живые звонки продолжают работать. Сбрасывается на
+     * новом старте (импорт свежего токена = новый старт).
+     */
+    val vkTokenInvalid = MutableStateFlow(false)
+
+    /**
      * Единый снимок для плитки и виджета. Собирается здесь, чтобы все поверхности
      * показывали одно и то же: питание отдельно, соединение — только по READY.
      */
@@ -398,6 +405,17 @@ object TunnelManager {
     private fun resetConnectionState() {
         connected.value = false
         connectionStalled.value = false
+    }
+
+    internal fun isVkTokenInvalid(): Boolean = vkTokenInvalid.value
+
+    /** Снимает вердикт `VK_TOKEN_INVALID`; вызывается только при смене или забывании токена. */
+    fun resetTokenInvalid() {
+        vkTokenInvalid.value = false
+    }
+
+    internal fun markVkTokenInvalid() {
+        vkTokenInvalid.value = true
     }
 
     private fun uptimePauses(): Pair<Long?, Long> = synchronized(uptimePauseLock) {
@@ -794,6 +812,19 @@ object TunnelManager {
                 scheduleWorkerZeroRecovery(identity)
             }
             is TunnelEventParser.Event.CallUnavailable -> handleUnavailableVkCall(event)
+            is TunnelEventParser.Event.TokenInvalid -> {
+                // Туннель не трогаем: живые звонки ещё работают, а новые calls.start
+                // запрещены до свежего старта/импорта токена.
+                markVkTokenInvalid()
+                updateProcessLog(
+                    identity,
+                    "vk_token_invalid",
+                    "VK-токен недействителен; живые звонки продолжают работать, ремонт остановлен",
+                    95,
+                    true,
+                    LogLevel.ERR,
+                )
+            }
             is TunnelEventParser.Event.NetworkSuspect -> verifyVkReachability(identity)
             is TunnelEventParser.Event.ServerRestart -> schedulePanelServerRestart(identity)
             is TunnelEventParser.Event.Ready -> {
@@ -999,6 +1030,8 @@ object TunnelManager {
         // Событие могло прийти от уже остановленного процесса: не обещаем
         // замену, которую recoverUnavailableVkCall всё равно не сделает.
         if (getCurrentParams() == null) return
+        // Токен отвергнут: ремонт остановлен, обещать замену нельзя.
+        if (vkTokenInvalid.value) return
         val displayHash = displayVkHash(event.hash)
         val reason = when (event.code) {
             TunnelEventParser.CALL_NOT_FOUND_CODE -> "звонок не найден"
@@ -1320,7 +1353,8 @@ object TunnelManager {
         val identityCurrent = identity?.let(::isCurrent) == true
         if (!TunnelLogPolicy.acceptsPendingLog(identityKnown, identityCurrent, terminal)) return
         if (!isLoggingEnabled && !TunnelLogPolicy.isAllowedWhenInactiveLogging(key, isError, level)) return
-        val cleanMessage = withoutLogStickers(message).take(MAX_LOG_MESSAGE_LENGTH)
+        val cleanMessage = VkJoinBootstrapPolicy.redact(withoutLogStickers(message))
+            .take(MAX_LOG_MESSAGE_LENGTH)
         if (cleanMessage.isEmpty()) return
         val pendingKey = TunnelLogPolicy.pendingLogKey(
             generation = identity?.generation,
@@ -1586,7 +1620,10 @@ object TunnelManager {
             failStartLocked("vk_mode_error", "Режим «Авто ВК» требует режим хешей «Авто ВК»")
             return
         }
-        val effectiveAuthMode = params.vkAuthMode
+        val apiHashMode = params.vkHashMode == CsqttConstants.VkAutoHash.MODE_AUTO_API
+        // Контракт Rust: auto_api-хеши всегда идут с auto_api-авторизацией,
+        // независимо от того, что UI хранит для «Авто» (`vkcalls`).
+        val effectiveAuthMode = effectiveVkAuthMode(params.vkHashMode, params.vkAuthMode)
         if (hashList.isEmpty() && !jsHashMode) {
             failStartLocked("hash_error", "Ошибка: не удалось получить VK-звонки")
             return
@@ -1594,6 +1631,34 @@ object TunnelManager {
         if (jsHashMode && params.vkAccessToken.isBlank()) {
             failStartLocked("vk_token_error", "Ошибка: VK access token не указан")
             return
+        }
+        // Проверяем и кодируем bootstrap до спавна: незачем поднимать процесс,
+        // которому нечего передать в stdin.
+        val joinBootstrap = if (apiHashMode) {
+            val reason = VkJoinBootstrapPolicy.validate(
+                token = params.vkAccessToken,
+                generationId = params.generationId,
+                calls = params.vkJoinCalls,
+            )
+            val encoded = if (reason == null) {
+                VkJoinBootstrapPolicy.encode(
+                    token = params.vkAccessToken,
+                    generationId = params.generationId,
+                    calls = params.vkJoinCalls,
+                )
+            } else {
+                null
+            }
+            if (encoded == null) {
+                failStartLocked(
+                    "vk_join_bootstrap_error",
+                    "Ошибка данных Auto API: ${reason ?: "не удалось закодировать звонки VK"}",
+                )
+                return
+            }
+            encoded
+        } else {
+            null
         }
 
         val binaryPath = context.applicationInfo.nativeLibraryDir + "/${CsqttConstants.Tunnel.BINARY_NAME}"
@@ -1704,6 +1769,22 @@ object TunnelManager {
                 failStartLocked(
                     "vk_js_bootstrap_error",
                     "Ошибка передачи данных Auto JS: ${e.readableMessage()}",
+                )
+                return
+            }
+        } else if (apiHashMode && joinBootstrap != null) {
+            // Токен и звонки едут только через stdin: ни argv, ни env, ни журнал.
+            try {
+                startedProcess.outputStream.write(
+                    "$joinBootstrap\n".toByteArray(Charsets.UTF_8),
+                )
+                startedProcess.outputStream.flush()
+            } catch (e: Exception) {
+                startedProcess.destroy()
+                lifecycleState.releaseReservation(ticket)
+                failStartLocked(
+                    "vk_join_bootstrap_error",
+                    "Ошибка передачи данных Auto API: ${e.readableMessage()}",
                 )
                 return
             }
@@ -1944,7 +2025,7 @@ object TunnelManager {
                 line
             }
         var lineTrim = stripped.trim()
-        mirrorRustLineToLogcat(lineTrim, stream)
+        mirrorRustLineToLogcat(VkJoinBootstrapPolicy.redact(lineTrim), stream)
         val eventPrefix = CsqttConstants.General.CSQTT_EVENT_PREFIX
         val eventIdx = lineTrim.indexOf(eventPrefix)
         if (eventIdx >= 0) {
@@ -2985,5 +3066,7 @@ data class TunnelParams(
     val allowHashRedistribution: Boolean = false,
     val vkHashMode: String = CsqttConstants.VkAutoHash.MODE_AUTO_API,
     val vkAccessToken: String = "",
+    /** Живые звонки для stdin-команды `VK_JOIN_BOOTSTRAP` в `auto_api`. */
+    val vkJoinCalls: List<VkCallEntry> = emptyList(),
     val customTurnIps: String = "",
 )

@@ -56,7 +56,7 @@ class ProfileEditorPolicyTest {
             importedToken = false,
         )
         org.junit.Assert.assertEquals(CsqttConstants.VkAutoHash.MODE_AUTO_API, fromRawLink.vkHashMode)
-        org.junit.Assert.assertEquals(CsqttConstants.VkAuth.MODE_CALLS, fromRawLink.vkAuthMode)
+        org.junit.Assert.assertEquals(CsqttConstants.VkAuth.MODE_AUTO_API, fromRawLink.vkAuthMode)
 
         val sanitizedLink = enc("connect?v=2&host=203.0.113.7&peer=46000&password=secret")
         val fromPrefill = ProfileEditorPolicy.importedLinkModes(
@@ -64,7 +64,7 @@ class ProfileEditorPolicyTest {
             importedToken = true,
         )
         org.junit.Assert.assertEquals(CsqttConstants.VkAutoHash.MODE_AUTO_API, fromPrefill.vkHashMode)
-        org.junit.Assert.assertEquals(CsqttConstants.VkAuth.MODE_CALLS, fromPrefill.vkAuthMode)
+        org.junit.Assert.assertEquals(CsqttConstants.VkAuth.MODE_AUTO_API, fromPrefill.vkAuthMode)
     }
 
     @Test

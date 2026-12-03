@@ -91,7 +91,8 @@ TURN-креды выдаёт VK API по хешу или токену (`auth.rs`
 Секреты и их транспорт:
 
 - пароль подключения (из ссылки) — только переменная окружения `CSQTT_PASSWORD`, в argv его нет;
-  VK access token — только stdin-команда `VK_JS_BOOTSTRAP:<base64>`, в argv и env не попадает;
+  VK access token — только в stdin-командах `VK_JS_BOOTSTRAP:<base64>` (Auto JS) или
+  `VK_JOIN_BOOTSTRAP:<base64>` (Auto API: токен вместе со звонками); в argv и env он не попадает;
 - VK-хеши — только внутренний пул `auto_api`: Kotlin минтит звонки токеном и передаёт
   их Rust в argv `-vk` (Rust берёт первые 6). Вводить или хранить хеши вручную больше
   нельзя. Это не секрет уровня пароля, поэтому вынос в env не делался; результат капчи —
@@ -151,11 +152,12 @@ Kotlin пишет один дефис, Rust нормализует в двойн
 - `UPDATE_DOMAINS|<payload>` — доменное правило (`enabled=…;domains=…;ip_whitelist=…`);
 - `UPDATE_IPS|<sha>|<base64-gzip>` — шаблон адресов, `UPDATE_IPS|` без тела — очистка;
 - `VK_JS_BOOTSTRAP:<base64>` — bootstrap Auto JS до старта воркеров (таймаут 15 с, ≤32 КиБ).
+- `VK_JOIN_BOOTSTRAP:<base64>` — bootstrap Auto API: токен и до 6 звонков (`hash`/`call_id`/`join_link`), плюс `generation_id`; контракт тот же — первая строка, 15 с, ≤32 КиБ. Проверяют `VkJoinBootstrapPolicy` в Kotlin и `JoinBootstrap` в Rust.
 
 События идут в stdout строками `__CSQTT_EVENT__|KIND|{json}` и только при `CSQTT_EVENTS=1`:
 `PROCESS`, `READY`, `DTLS`, `CONFIG`, `ROUTING`, `ROUTING_ABSENT`, `WORKERS`, `STATS`,
 `ACTIVE_ZERO`, `TUN_LOST`, `ERROR`, `SERVER_RESTART`, `PROGRESS`, `NETWORK_SUSPECT`,
-`CALL_UNAVAILABLE`, `STOPPED` (`events.rs`). `TunnelEventParser` понимает ровно эти события. Payload, не влезший в
+`CALL_UNAVAILABLE`, `VK_TOKEN_INVALID`, `STOPPED` (`events.rs`). `TunnelEventParser` понимает ровно эти события. Payload, не влезший в
 лимит строки, заменяется `ERROR` (для `ROUTING` — фатальным); запрос капчи — строка `CAPTCHA_SOLVE|…`;
 stderr — диагностика, stdout — протокол, в debug оба дублируются в logcat (`CSQTT/Protocol`, `CSQTT/Diagnostic`).
 
@@ -183,8 +185,9 @@ Rust подтверждает SCM_RIGHTS байтом и слушает соке
 | `vkcalls` | `CsqttConstants.VkAuth.MODE_CALLS` | Анонимная цепочка `auth.getAnonymToken` → `messages.getCallPreview` → `messages.getAnonymCallToken` → `auth.anonymLogin` → `vchat.joinConversationByLink` (client_id `8093730`, API `5.276`). VK-аккаунт не нужен. При сбое (кроме `CallUnavailable`, rate limit и сетевых ошибок) — переход в `legacy`. |
 | `legacy` | `CsqttConstants.VkAuth.MODE_CAPTCHA` | Пары `client_id`/`client_secret` из `BUILTIN_VK_CREDENTIALS` (или `CSQTT_VK_CREDENTIALS`), до 4 попыток; капча решается внутри `calls.getAnonymousToken` (до 3 попыток). |
 | `auto_js` | `CsqttConstants.VkAuth.MODE_AUTO_JS` | Нужен пользовательский токен: `messages.getCallToken` → `vchat.startConversation` → join-link (hash). TURN-креды выдаёт `CredentialBroker` по независимой сессии на «бота»; при ошибке — fallback в `vkcalls`. |
+| `auto_api` | `CsqttConstants.VkAuth.MODE_AUTO_API` | Нужен пользовательский токен: `messages.getCallToken` на каждый звонок, OK-сессия на пару «звонок + когорта» через `auth.anonymLogin`, TURN — `vchat.getConversationParams(call_id)`, при сбое — `vchat.joinConversationByLink(hash)`. Анонимного fallback нет. |
 
-`vk_auth_mode` санитизируется в `TunnelService.sanitizeVkAuthMode` (по умолчанию `vkcalls`); Rust CLI проверяет режим явно (`main.rs:validate_vk_auth_mode`) и завершает запуск ошибкой на неизвестном. `auto_js` без `vk_hash_mode=auto_js` завершает запуск ошибкой (fail closed), а не понижается до `vkcalls`.
+`vk_auth_mode` санитизируется в `TunnelService.sanitizeVkAuthMode` (по умолчанию `vkcalls`); Rust CLI проверяет режим явно (`main.rs:validate_vk_auth_mode`) и завершает запуск ошибкой на неизвестном. Приложение выводит режим авторизации из `vk_hash_mode` (`auto_js` ⇄ `auto_js`, `auto_api` ⇒ `auto_api`); `legacy` и `vkcalls` остались только для совместимости CLI и чтения старых данных. `auto_js` без `vk_hash_mode=auto_js` завершает запуск ошибкой (fail closed), а не понижается до `vkcalls`.
 
 | `vk_hash_mode` | Откуда хеши |
 | --- | --- |
@@ -194,7 +197,7 @@ Rust подтверждает SCM_RIGHTS байтом и слушает соке
 - **Ссылка** — единственный источник хоста, порта и пароля. `parseCsqttV2` принимает только `token=` (с необязательным `user_id=`); `hashes=` отклоняется. При импорте ссылка работает как транспорт кредов: `token`/`user_id` уходят в хранилище, а сохранённая ссылка переписывается без них (`VkLinkImportPolicy`). Старт читает токен только из хранилища, поэтому ссылка больше не переключает режим на `auto_api`.
 - **Панель** кладёт в ссылку только `token=` + `user_id=` (VK-токен и его владелец), отдельного API у приложения нет. Без effective-токена ссылка не выпускается. `user_id` вводится в панели вручную рядом с токеном и попадает в ссылку только вместе с ним.
 - **Импорт кредов**: локального входа в VK нет. При импорте `csqtt://` (deep-link, QR или поле ссылки) токен шифруется (`SecureStringStore`, AES/GCM + AndroidKeyStore) и сохраняется вместе с `user_id`; ссылка переписывается без `token`/`user_id`. Импорт ссылки без токена не очищает сохранённые креды: панель такие ссылки не выпускает, а без токена туннель не стартует. Старая ссылка мигрирует в хранилище при первом чтении. Карточка статуса кредов (маскированный VK id) и «Забыть токен» показываются только в debug-сборке: в release пользователь видит лишь результат — доступность режимов и блокер запуска.
-- **`VK_JS_BOOTSTRAP`** — не WebView, а stdin-канал: сразу после `ProcessBuilder.start()` Kotlin пишет `VK_JS_BOOTSTRAP:<base64(JSON{"token":…})>`. Rust читает первую строку с таймаутом 15 с и лимитом 32 КиБ; пустой токен валит старт ещё в Kotlin (`vk_token_error`).
+- **`VK_JS_BOOTSTRAP`** — не WebView, а stdin-канал: сразу после `ProcessBuilder.start()` Kotlin пишет `VK_JS_BOOTSTRAP:<base64(JSON{"token":…})>`. Rust читает первую строку с таймаутом 15 с и лимитом 32 КиБ; пустой токен валит старт ещё в Kotlin (`vk_token_error`). Для `auto_api` тем же каналом идёт `VK_JOIN_BOOTSTRAP:<base64(JSON{"v":1,"token":…,"generation_id":…,"calls":[…]})>`: первая строка, те же 15 с и 32 КиБ, а набор хешей bootstrap обязан совпасть с `-vk` (иначе старт падает).
 
 Капча обслуживает путь `legacy`; в `vkcalls` её нет (при исчерпании попыток клиент уходит в `legacy`). Режим задаёт `captcha_mode`, а для Android-WebView — `captcha_solve_method`:
 
@@ -207,7 +210,7 @@ Rust подтверждает SCM_RIGHTS байтом и слушает соке
 - Rust пишет в stdout строку `CAPTCHA_SOLVE|mode|redirect_uri|session_token`; `TunnelManager` проверяет URI через `CaptchaUriPolicy` (только https и хосты `vk.com`, `vk.ru`, `ok.ru`, `okcdn.ru`) и решает: авто-WebView (`CaptchaWebViewManager`, бюджет 10 с) или ручной (`ManlCaptchaWebViewManager`, 60 с, отдельная Activity и уведомление, если приложение не на переднем плане). Ответ уходит в stdin как `CAPTCHA_RESULT|<token|error:…>`; канал результата — `mpsc::channel(1)`, поэтому устаревший второй ответ отклоняется.
 - `captcha_solve_method` различает только `"auto"` и всё остальное (ручной WebView). `captcha_wbv_solve_method` — память UI-переключателя: в `TunnelParams` она не уходит, но `saveWbvCaptchaSolveMethod` дублирует её в `captcha_solve_method`, когда режим `wv`.
 - `FINISH_VK_CALLS` — stdin-команда: при выходе Rust вызывает `ActiveCalls::finish()` (завершает созданный в `auto_js` звонок), иначе — `leave_creator()`. Kotlin посылает `FINISH_VK_CALLS\nSTOP\n` при остановке без перезапуска. В режиме `auto_api` звонки живут дольше процесса: ссылки лежат в `VkCallStore` (DataStore `vk_calls`, по профилю, с отпечатком токена) и переиспользуются на старте; `calls.forceFinish` вызывается только явной командой `ACTION_CLOSE_VK_CALLS`, при инвалидации токена и при prune (TTL/лимит/лишние сверх запроса). Обычная остановка, `onDestroy` и рестарты процесса звонки не закрывают.
-- Ограничения и деградации: после 3 неудачных капч Rust отдаёт `CAPTCHA_WAIT_REQUIRED` и ставит 60-секундную глобальную паузу капчи; flood-control/rate-limit дают паузу и на путь авторизации; коды невалидного токена `4, 5, 27, 28` очищают сохранённый токен, если он не пришёл из ссылки. Rust берёт не более 6 хешей (`MAX_VK_HASHES = 6` в `rust-client/main.rs` и в `CsqttConstants.Tunnel`); Kotlin при передаче тоже режет список до шести (`TunnelManager`); в `auto_js` одновременно живёт не более `MAX_ACCOUNT_CREDENTIALS = 15` независимых сессий, а создатель звонка выходит из него после готовности 1–2 ботов.
+- Ограничения и деградации: после 3 неудачных капч Rust отдаёт `CAPTCHA_WAIT_REQUIRED` и ставит 60-секундную глобальную паузу капчи; flood-control/rate-limit дают паузу и на путь авторизации; коды VK `4, 5, 27, 28` помечают токен недействительным: Rust отдаёт `VK_TOKEN_INVALID`, живые звонки и реестр `VkCallStore` сохраняются, новые `calls.start` прекращаются, а вердикт снимается только сменой или забыванием токена — переиспользование живых звонков его не снимает; код `37` у VK — «invalid parameter», а не отказ авторизации, и в `VkTokenInvalidPolicy` намеренно исключён. Rust берёт не более 6 хешей (`MAX_VK_HASHES = 6` в `rust-client/main.rs` и в `CsqttConstants.Tunnel`); Kotlin при передаче тоже режет список до шести (`TunnelManager`); в `auto_js` одновременно живёт не более `MAX_ACCOUNT_CREDENTIALS = 15` независимых сессий, а создатель звонка выходит из него после готовности 1–2 ботов.
 
 ## Транспорт и формат пакетов
 
@@ -549,7 +552,7 @@ caps `NET_ADMIN`/`NET_RAW`/`NET_BIND_SERVICE`, `--restart unless-stopped`, ка�
   Формат `__CSQTT_EVENT__|KIND|{json}`, префикс задан в `rust-client/events.rs` (`EVENT_PREFIX`) и продублирован
   в `CsqttConstants.General.CSQTT_EVENT_PREFIX`; отправка включается только `CSQTT_EVENTS=1` (Kotlin ставит всегда).
   Реально эмитятся `READY`, `STOPPED`, `PROCESS`, `CONFIG`, `ROUTING`, `ROUTING_ABSENT`, `WORKERS`, `STATS`, `ERROR`, `ACTIVE_ZERO`,
-  `TUN_LOST`, `DTLS`, `SERVER_RESTART`, `PROGRESS`, `NETWORK_SUSPECT`, `CALL_UNAVAILABLE`. `TunnelEventParser`
+  `TUN_LOST`, `DTLS`, `SERVER_RESTART`, `PROGRESS`, `NETWORK_SUSPECT`, `CALL_UNAVAILABLE`, `VK_TOKEN_INVALID`. `TunnelEventParser`
   понимает ровно эти события.
 - **Границы журнала.**
   Сообщение обрезается до 4096 символов (`MAX_LOG_MESSAGE_LENGTH`), в журнале держится 500 записей (`LogJournalPolicy.MAX_ENTRIES`), pending-буфер — 128 ключей с вытеснением не-терминальных записей и флашем через 120 мс; терминальная строка `[СТОП]`

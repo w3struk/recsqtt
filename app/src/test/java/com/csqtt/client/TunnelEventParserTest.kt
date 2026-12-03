@@ -113,6 +113,27 @@ class TunnelEventParserTest {
     }
 
     @Test
+    fun parsesTokenInvalidEvent() {
+        val event = TunnelEventParser.parse(
+            "__CSQTT_EVENT__|VK_TOKEN_INVALID|{\"code\":37,\"message\":\"token revoked\"}",
+        ) as TunnelEventParser.Event.TokenInvalid
+
+        assertEquals(37, event.code)
+        assertEquals("token revoked", event.message)
+        assertNull(TunnelEventParser.parse("__CSQTT_EVENT__|VK_TOKEN_INVALID|null"))
+    }
+
+    @Test
+    fun tokenInvalidEventDefaultsMissingFields() {
+        val event = TunnelEventParser.parse(
+            "__CSQTT_EVENT__|VK_TOKEN_INVALID|{}",
+        ) as TunnelEventParser.Event.TokenInvalid
+
+        assertEquals(0, event.code)
+        assertEquals("", event.message)
+    }
+
+    @Test
     fun truncatedRoutingEventIsNotParsedAsRouting() {
         val routing = JSONObject()
             .put("preset_red", JSONArray((0 until 240).map { "ru.example.client$it" }))

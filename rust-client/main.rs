@@ -32,6 +32,7 @@ mod turn_core;
 mod turn_endpoint;
 mod turn_ip_pool;
 mod turn_stream;
+mod vk_join;
 mod vk_js_calls;
 #[path = "../shared/wire_protocol.rs"]
 mod wire_protocol;
@@ -65,11 +66,13 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use turn_endpoint::TurnTransportMode;
 use turn_ip_pool::{TurnIpPool, parse_custom_turn_ips};
+use vk_join::MultiCallBroker;
 use worker::{
     CREDENTIAL_FETCH_CONCURRENCY, GROUPS_PER_CREDENTIAL, GroupContext, PauseGate, RuntimeParams,
     WORKER_START_INTERVAL, WORKERS_PER_GROUP, WorkerStartPacer, parse_hashes, run_groups,
 };
 use wrap::derive_wrap_key;
+use zeroize::Zeroize;
 
 const EXIT_NORMAL: i32 = 0;
 const EXIT_FATAL: i32 = 1;
@@ -106,7 +109,7 @@ struct Arguments {
     workers: usize,
     #[arg(long, default_value_t = 0)]
     runtime_threads: usize,
-    #[arg(long, default_value = "vkcalls")]
+    #[arg(long, default_value = "auto_api")]
     vk_auth_mode: String,
     #[arg(long, default_value = "auto")]
     captcha_mode: String,
@@ -223,12 +226,11 @@ fn runtime_worker_threads_with_limit(
 async fn run(arguments: Arguments) -> Result<i32> {
     validate_vk_auth_mode(&arguments.vk_auth_mode)?;
     validate_vk_hash_mode(&arguments.vk_hash_mode)?;
+    validate_vk_mode_pair(&arguments.vk_hash_mode, &arguments.vk_auth_mode)?;
     let js_hash_mode = arguments.vk_hash_mode.eq_ignore_ascii_case("auto_js");
     let js_auth_mode = arguments.vk_auth_mode.eq_ignore_ascii_case("auto_js");
-    if js_auth_mode && !js_hash_mode {
-        bail!("[КЛИЕНТ] Режим VK Auth auto_js требует режим хешей auto_js");
-    }
-    if arguments.peer.is_empty() || (!js_hash_mode && arguments.vk.is_empty()) {
+    let api_hash_mode = arguments.vk_hash_mode.eq_ignore_ascii_case("auto_api");
+    if arguments.peer.is_empty() || (!js_hash_mode && !api_hash_mode && arguments.vk.is_empty()) {
         bail!("[КЛИЕНТ] Нужны -peer и хеши VK");
     }
     let password = std::env::var("CSQTT_PASSWORD").unwrap_or_default();
@@ -255,12 +257,25 @@ async fn run(arguments: Arguments) -> Result<i32> {
     let session_profile = profiles::random_profile(&arguments.fingerprint);
     let mut js_calls = None;
     let mut js_credential_broker = None;
+    let mut join_broker: Option<Arc<MultiCallBroker>> = None;
     let hash_source = if js_hash_mode {
         let bootstrap = read_vk_js_bootstrap(&mut stdin).await?;
         let started = vk_js_calls::start(bootstrap, js_auth_mode, &session_profile).await?;
         let hashes = started.hashes.join(",");
         js_calls = Some(started.active);
         js_credential_broker = Some(started.credential_broker);
+        hashes
+    } else if api_hash_mode {
+        let bootstrap = read_vk_join_bootstrap(&mut stdin).await?;
+        if arguments.generation > 0 && bootstrap.generation_id != arguments.generation {
+            bail!("[КЛИЕНТ] VK join bootstrap generation не совпадает с -gen");
+        }
+        let cli_hashes = parse_hashes(&arguments.vk);
+        if !bootstrap.matches_hashes(&cli_hashes) {
+            bail!("[КЛИЕНТ] Хеши -vk не совпадают с VK join bootstrap");
+        }
+        let hashes = bootstrap.hashes().collect::<Vec<_>>().join(",");
+        join_broker = Some(Arc::new(MultiCallBroker::new(bootstrap, &session_profile)?));
         hashes
     } else {
         arguments.vk.clone()
@@ -293,6 +308,7 @@ async fn run(arguments: Arguments) -> Result<i32> {
         &client_ids,
         captcha.clone(),
         js_credential_broker,
+        join_broker,
     ));
     let stats = Arc::new(Stats::default());
     let paused = Arc::new(PauseGate::new());
@@ -567,7 +583,7 @@ fn should_leave_js_creator(js_hash_mode: bool, js_auth_mode: bool) -> bool {
 }
 
 /// Режимы VK Auth, которые клиент действительно умеет обслуживать.
-const VK_AUTH_MODES: [&str; 3] = ["vkcalls", "legacy", "auto_js"];
+const VK_AUTH_MODES: [&str; 4] = ["vkcalls", "legacy", "auto_js", "auto_api"];
 
 /// Неизвестный режим — ошибка запуска, а не тихое переключение на `vkcalls`:
 /// иначе опечатка в конфиге даёт другой путь авторизации молча.
@@ -578,7 +594,9 @@ fn validate_vk_auth_mode(mode: &str) -> Result<()> {
     {
         return Ok(());
     }
-    bail!("[КЛИЕНТ] Неизвестный режим VK Auth: {mode} (допустимо: vkcalls, legacy, auto_js)")
+    bail!(
+        "[КЛИЕНТ] Неизвестный режим VK Auth: {mode} (допустимо: vkcalls, legacy, auto_js, auto_api)"
+    )
 }
 
 /// Режимы хешей, которые клиент действительно умеет обслуживать.
@@ -593,6 +611,25 @@ fn validate_vk_hash_mode(mode: &str) -> Result<()> {
         return Ok(());
     }
     bail!("[КЛИЕНТ] Неизвестный режим VK хешей: {mode} (допустимо: auto_api, auto_js)")
+}
+
+/// `auto_api` — единый путь: хеши из bootstrap и TURN через брокер.
+///
+/// Пара «JS-хеши + не-JS Auth» и наоборот не имеет источника хешей/кредов,
+/// поэтому отвергается на старте, а не падает позже в воркере.
+fn validate_vk_mode_pair(hash_mode: &str, auth_mode: &str) -> Result<()> {
+    let hash = hash_mode.to_ascii_lowercase();
+    let auth = auth_mode.to_ascii_lowercase();
+    if hash == "auto_api" && auth != "auto_api" {
+        bail!("[КЛИЕНТ] Режим VK хешей auto_api требует VK Auth auto_api");
+    }
+    if auth == "auto_api" && hash != "auto_api" {
+        bail!("[КЛИЕНТ] Режим VK Auth auto_api требует режим хешей auto_api");
+    }
+    if auth == "auto_js" && hash != "auto_js" {
+        bail!("[КЛИЕНТ] Режим VK Auth auto_js требует режим хешей auto_js");
+    }
+    Ok(())
 }
 
 fn normalized_arguments() -> Vec<String> {
@@ -706,7 +743,7 @@ fn spawn_stdin_reader() -> tokio::sync::mpsc::Receiver<StdinLine> {
 async fn read_vk_js_bootstrap(
     stdin: &mut tokio::sync::mpsc::Receiver<StdinLine>,
 ) -> Result<vk_js_calls::Bootstrap> {
-    let line = tokio::time::timeout(Duration::from_secs(15), stdin.recv())
+    let mut line = tokio::time::timeout(Duration::from_secs(15), stdin.recv())
         .await
         .context("тайм-аут передачи данных Auto JS")?
         .context("канал stdin закрыт до передачи данных Auto JS")?
@@ -718,12 +755,43 @@ async fn read_vk_js_bootstrap(
     if encoded.len() > 32 * 1024 {
         bail!("слишком большие данные Auto JS");
     }
-    let decoded = STANDARD
+    let mut decoded = STANDARD
         .decode(encoded)
         .context("повреждены данные Auto JS")?;
     let bootstrap: vk_js_calls::Bootstrap =
         serde_json::from_slice(&decoded).context("некорректные данные Auto JS")?;
+    decoded.zeroize();
+    line.zeroize();
     Ok(bootstrap)
+}
+
+/// Первая строка stdin для `auto_api`: access token и список звонков.
+///
+/// Повторные `VK_JOIN_BOOTSTRAP` после первой строки не применяются — канал
+/// дальше принадлежит управлению, а подмена набора звонков на лету не
+/// предусмотрена.
+async fn read_vk_join_bootstrap(
+    stdin: &mut tokio::sync::mpsc::Receiver<StdinLine>,
+) -> Result<vk_join::JoinBootstrap> {
+    let mut line = tokio::time::timeout(Duration::from_secs(15), stdin.recv())
+        .await
+        .context("тайм-аут передачи VK join bootstrap")?
+        .context("канал stdin закрыт до передачи VK join bootstrap")?
+        .context("чтение VK join bootstrap")?;
+    let encoded = line
+        .trim()
+        .strip_prefix("VK_JOIN_BOOTSTRAP:")
+        .context("неверный формат VK join bootstrap")?;
+    if encoded.len() > 32 * 1024 {
+        bail!("слишком большой VK join bootstrap");
+    }
+    let mut decoded = STANDARD
+        .decode(encoded)
+        .context("повреждён VK join bootstrap")?;
+    let bootstrap = vk_join::JoinBootstrap::parse(&decoded);
+    decoded.zeroize();
+    line.zeroize();
+    bootstrap
 }
 
 /// Резолв `--peer`: один проход ладдера (повтор после полной тишины уже внутри
@@ -870,6 +938,8 @@ fn loggable_stdin_line(line: &str) -> &str {
         "CAPTCHA_RESULT|<скрыто>"
     } else if line.starts_with("VK_JS_BOOTSTRAP:") {
         "VK_JS_BOOTSTRAP:<скрыто>"
+    } else if line.starts_with("VK_JOIN_BOOTSTRAP:") {
+        "VK_JOIN_BOOTSTRAP:<скрыто>"
     } else if line.starts_with("UPDATE_IPS|") {
         "UPDATE_IPS|<скрыто>"
     } else if line.starts_with("UPDATE_DOMAINS|") {
@@ -1036,7 +1106,9 @@ mod worker_count_tests {
 
     #[test]
     fn vk_auth_mode_is_validated_explicitly() {
-        for mode in ["vkcalls", "legacy", "auto_js", "VKCALLS", "Auto_Js"] {
+        for mode in [
+            "vkcalls", "legacy", "auto_js", "auto_api", "VKCALLS", "Auto_Js", "AUTO_API",
+        ] {
             assert!(
                 validate_vk_auth_mode(mode).is_ok(),
                 "{mode} должен приниматься"
@@ -1051,10 +1123,22 @@ mod worker_count_tests {
     }
 
     #[test]
+    fn auto_api_requires_the_matching_auth_mode() {
+        assert!(validate_vk_mode_pair("auto_api", "auto_api").is_ok());
+        assert!(validate_vk_mode_pair("AUTO_API", "Auto_Api").is_ok());
+        assert!(validate_vk_mode_pair("auto_api", "vkcalls").is_err());
+        assert!(validate_vk_mode_pair("auto_api", "auto_js").is_err());
+        assert!(validate_vk_mode_pair("auto_js", "auto_api").is_err());
+        assert!(validate_vk_mode_pair("vkcalls", "auto_api").is_err());
+        assert!(validate_vk_mode_pair("auto_js", "auto_js").is_ok());
+        assert!(validate_vk_mode_pair("auto_api", "legacy").is_err());
+    }
+
+    #[test]
     fn vk_hash_mode_defaults_to_auto_api() {
         let arguments = Arguments::try_parse_from(["csqtt-client"]).unwrap();
         assert_eq!(arguments.vk_hash_mode, "auto_api");
-        assert_eq!(arguments.vk_auth_mode, "vkcalls");
+        assert_eq!(arguments.vk_auth_mode, "auto_api");
     }
 
     #[test]
@@ -1184,6 +1268,32 @@ mod worker_count_tests {
         assert_eq!(receiver.recv().await.unwrap().unwrap(), "PAUSE");
     }
 
+    #[tokio::test]
+    async fn join_bootstrap_is_read_once_and_control_lines_still_arrive() {
+        let hash = "AbCdEfGhIjKlMnOp";
+        let payload = serde_json::json!({
+            "v": 1,
+            "token": "vk-access-token",
+            "generation_id": 7,
+            "calls": [{
+                "hash": hash,
+                "call_id": "call-1",
+                "join_link": format!("https://vk.ru/call/join/{hash}")
+            }]
+        });
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+        let encoded = STANDARD.encode(serde_json::to_vec(&payload).unwrap());
+        sender
+            .send(Ok(format!("VK_JOIN_BOOTSTRAP:{encoded}")))
+            .await
+            .unwrap();
+        sender.send(Ok("PAUSE".to_owned())).await.unwrap();
+        let bootstrap = read_vk_join_bootstrap(&mut receiver).await.unwrap();
+        assert_eq!(bootstrap.calls.len(), 1);
+        assert_eq!(bootstrap.calls[0].hash, hash);
+        assert_eq!(receiver.recv().await.unwrap().unwrap(), "PAUSE");
+    }
+
     #[test]
     fn captcha_and_bootstrap_payloads_are_redacted_in_stdin_logs() {
         assert_eq!(
@@ -1193,6 +1303,10 @@ mod worker_count_tests {
         assert_eq!(
             loggable_stdin_line("VK_JS_BOOTSTRAP:abc"),
             "VK_JS_BOOTSTRAP:<скрыто>"
+        );
+        assert_eq!(
+            loggable_stdin_line("VK_JOIN_BOOTSTRAP:abc"),
+            "VK_JOIN_BOOTSTRAP:<скрыто>"
         );
         assert_eq!(loggable_stdin_line("PAUSE"), "PAUSE");
     }

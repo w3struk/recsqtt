@@ -3,6 +3,7 @@ use crate::{
     dns,
     namegen::generate_name,
     profiles::{Profile, load_saved_profile},
+    vk_join::MultiCallBroker,
     vk_js_calls::{CredentialBroker, MAX_ACCOUNT_CREDENTIALS},
 };
 use anyhow::{Context, Result, bail};
@@ -231,6 +232,9 @@ struct LegacyIdentity {
 struct CachedTurn {
     value: TurnCredentials,
     stored_at: Instant,
+    /// TTL конкретной записи: в `auto_api` из базового TTL вычитается джиттер,
+    /// чтобы когорты не перезапрашивали TURN одним залпом.
+    ttl: Duration,
     /// Порядковый номер записи — по нему вытесняется самая старая.
     seq: u64,
 }
@@ -248,6 +252,7 @@ type TurnFetchGate = (u64, Arc<tokio::sync::Mutex<()>>);
 pub struct VkAuth {
     mode: Arc<str>,
     auto_js: Option<Arc<CredentialBroker>>,
+    auto_api: Option<Arc<MultiCallBroker>>,
     profile: Profile,
     credentials: Arc<[VkCredentials]>,
     captcha: Arc<CaptchaSolver>,
@@ -297,6 +302,7 @@ impl VkAuth {
         client_ids: &[String],
         captcha: Arc<CaptchaSolver>,
         auto_js: Option<Arc<CredentialBroker>>,
+        auto_api: Option<Arc<MultiCallBroker>>,
     ) -> Self {
         Self::with_turn_credential_ttl(
             mode,
@@ -304,28 +310,37 @@ impl VkAuth {
             client_ids,
             captcha,
             auto_js,
+            auto_api,
             TURN_CREDENTIAL_TTL,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_turn_credential_ttl(
         mode: &str,
         profile: Profile,
         client_ids: &[String],
         captcha: Arc<CaptchaSolver>,
         auto_js: Option<Arc<CredentialBroker>>,
+        auto_api: Option<Arc<MultiCallBroker>>,
         turn_credential_ttl: Duration,
     ) -> Self {
-        let mode = if mode.eq_ignore_ascii_case("auto_js") {
+        let mode = if mode.eq_ignore_ascii_case("auto_api") {
+            "auto_api"
+        } else if mode.eq_ignore_ascii_case("auto_js") {
             "auto_js"
         } else if mode.eq_ignore_ascii_case("legacy") {
             "legacy"
-        } else {
+        } else if mode.eq_ignore_ascii_case("vkcalls") {
             "vkcalls"
+        } else {
+            // Fail closed: неизвестный режим не должен молча стать `vkcalls`.
+            "invalid"
         };
         Self {
             mode: Arc::from(mode),
             auto_js,
+            auto_api,
             profile,
             credentials: load_credentials(client_ids).into(),
             captcha,
@@ -486,7 +501,7 @@ impl VkAuth {
         let key = (link.to_owned(), credential_id);
         let mut cache = lock_unpoisoned(&self.turn_cache);
         let cached = cache.get(&key)?;
-        if cached.stored_at.elapsed() >= self.turn_credential_ttl {
+        if cached.stored_at.elapsed() >= cached.ttl {
             cache.remove(&key);
             return None;
         }
@@ -517,11 +532,20 @@ impl VkAuth {
             }
         }
         let seq = self.turn_cache_seq.fetch_add(1, Ordering::Relaxed);
+        let ttl = if self.mode.as_ref() == "auto_api" {
+            // Вычитаем джиттер, а не прибавляем: когорты расходятся по времени,
+            // но ни одна не переживает номинальный TTL.
+            self.turn_credential_ttl
+                .saturating_sub(Duration::from_secs(rand::random::<u64>() % 61))
+        } else {
+            self.turn_credential_ttl
+        };
         cache.insert(
             key,
             CachedTurn {
                 value,
                 stored_at: Instant::now(),
+                ttl,
                 seq,
             },
         );
@@ -602,6 +626,20 @@ impl VkAuth {
     }
 
     async fn fetch_credentials(&self, link: &str, stream_id: usize) -> Result<TurnCredentials> {
+        if self.mode.as_ref() == "invalid" {
+            bail!("неизвестный режим VK Auth");
+        }
+        if self.mode.as_ref() == "auto_api" {
+            let credential_id = stream_id / 100;
+            let Some(broker) = self.auto_api.as_ref() else {
+                bail!("VK join broker отсутствует для режима auto_api");
+            };
+            let result = broker.get_credentials(link, credential_id).await;
+            if result.is_ok() {
+                self.note_fetch_success(link);
+            }
+            return result;
+        }
         if self.mode.as_ref() == "auto_js" {
             let credential_id = stream_id / 100;
             let auto_js_result = match self.auto_js.as_ref() {
@@ -633,6 +671,9 @@ impl VkAuth {
                     }
                 }
             };
+        }
+        if self.mode.as_ref() != "vkcalls" && self.mode.as_ref() != "legacy" {
+            bail!("неизвестный режим VK Auth: {}", self.mode);
         }
         let now = unix_seconds();
         let rate_lockout = self.rate_limit_lockout_until.load(Ordering::Acquire);
@@ -1279,7 +1320,7 @@ fn is_fatal_call_code(code: i64) -> bool {
     code == 951 || code == 954 || (9000..=9999).contains(&code)
 }
 
-fn is_fatal_call_error(code: i64, message: &str) -> bool {
+pub(crate) fn is_fatal_call_error(code: i64, message: &str) -> bool {
     let normalized = message.trim().to_ascii_lowercase();
     is_fatal_call_code(code)
         || normalized.contains("call not found")
@@ -1563,6 +1604,7 @@ mod tests {
             &[],
             CaptchaSolver::new("auto", tokio_util::sync::CancellationToken::new()),
             None,
+            None,
             turn_credential_ttl,
         )
     }
@@ -1661,12 +1703,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unknown_mode_fails_closed_instead_of_becoming_vkcalls() {
+        for mode in ["typo", "", "auto-api"] {
+            let auth = VkAuth::new(
+                mode,
+                random_profile("chrome"),
+                &[],
+                CaptchaSolver::new("auto", tokio_util::sync::CancellationToken::new()),
+                None,
+                None,
+            );
+            let error = auth
+                .get_credentials("hash-a", 100, 1)
+                .await
+                .err()
+                .expect("unknown mode must not produce credentials");
+            assert!(
+                format!("{error:#}").contains("неизвестный режим"),
+                "{mode}: {error:#}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_api_without_a_broker_is_rejected_before_any_network_call() {
+        let auth = VkAuth::new(
+            "auto_api",
+            random_profile("chrome"),
+            &[],
+            CaptchaSolver::new("auto", tokio_util::sync::CancellationToken::new()),
+            None,
+            None,
+        );
+        let error = auth
+            .get_credentials("hash-a", 100, 1)
+            .await
+            .err()
+            .expect("auto_api must require its broker");
+        assert!(format!("{error:#}").contains("broker"));
+    }
+
+    #[tokio::test]
     async fn auto_js_neither_reads_nor_writes_the_turn_cache() {
         let auth = VkAuth::new(
             "auto_js",
             random_profile("chrome"),
             &[],
             CaptchaSolver::new("auto", tokio_util::sync::CancellationToken::new()),
+            None,
             None,
         );
         assert!(!auth.turn_cache_enabled());

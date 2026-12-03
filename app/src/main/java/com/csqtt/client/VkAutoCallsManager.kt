@@ -19,6 +19,8 @@ object VkAutoCallsManager {
         val hashes: String,
         val requestedCalls: Int,
         val createdCalls: Int,
+        /** Живые записи (переиспользованные + заминченные) — для `VK_JOIN_BOOTSTRAP`. */
+        val calls: List<VkCallEntry> = emptyList(),
     ) {
         val needsWorkerRedistribution: Boolean
             get() = createdCalls < requestedCalls
@@ -61,7 +63,6 @@ object VkAutoCallsManager {
         workers: Int,
         profile: Int,
         userId: String = "",
-        clearStoredTokenOnInvalid: Boolean = true,
     ): StartResult? {
         if (token.isBlank()) return null
 
@@ -102,7 +103,35 @@ object VkAutoCallsManager {
         }
 
         val minted = ArrayList<VkCallEntry>(selection.missing)
-        if (selection.missing > 0) {
+        var claimed = 0
+        // Реестр сохраняет всё уже заминченное и переиспользованное даже при обрыве
+        // минта: иначе ссылки на живые звонки потерялись бы безвозвратно.
+        suspend fun persistLiveCalls() {
+            persistStore(store, profile) { current ->
+                val currentById = current.associateBy { it.callId }
+                val mergedKept = kept.map { entry ->
+                    val stored = currentById[entry.callId]
+                    if (stored == null) {
+                        entry
+                    } else {
+                        entry.copy(
+                            failCount = maxOf(entry.failCount, stored.failCount),
+                            lastFailMs = listOfNotNull(entry.lastFailMs, stored.lastFailMs).maxOrNull(),
+                        )
+                    }
+                }.map { entry ->
+                    val claimedEntry = VkCallOwnerPolicy.claim(entry, userId)
+                    if (claimedEntry.accountUserId != entry.accountUserId) claimed += 1
+                    claimedEntry
+                }
+                val foreign = current.filter { it.mode != CsqttConstants.VkAutoHash.MODE_AUTO_API }
+                (mergedKept + minted + foreign)
+                    .distinctBy { it.callId }
+                    .take(CsqttConstants.Tunnel.MAX_VK_HASHES)
+            }
+        }
+
+        if (selection.missing > 0 && !TunnelManager.isVkTokenInvalid()) {
             val requestPacer = VkRequestPacer(
                 requestDelayForCallCount(selection.missing),
                 SystemClock::elapsedRealtime,
@@ -150,34 +179,20 @@ object VkAutoCallsManager {
                             true,
                         )
                         if (VkApi.isTokenInvalid(result)) {
-                            if (clearStoredTokenOnInvalid) {
-                                runCatching { SettingsStore(context).profile.clearVkAccessToken(profile) }
-                            }
+                            // Токен умер только для новых calls.start: уже заминченные
+                            // ссылки и живой реестр продолжают работать. Ничего не
+                            // закрываем и не чистим — иначе одна неудача минта убила
+                            // бы текущий туннель и потеряла бы все ссылки профиля.
+                            TunnelManager.markVkTokenInvalid()
                             log(
                                 "vk_token_invalidated",
-                                if (clearStoredTokenOnInvalid) {
-                                    "[ERR] Токен VK недействителен · войдите снова"
-                                } else {
-                                    "[ERR] Токен VK из ссылки недействителен"
-                                },
+                                "VK-токен недействителен · новые calls.start остановлены",
                                 95,
                                 true,
                             )
-                            // Токен один на все ссылки профиля: kept заминчены им же и тоже
-                            // осиротеют, поэтому закрываем весь набор, а не только свежие.
-                            val orphans = kept + minted
-                            if (orphans.isNotEmpty()) {
-                                withTimeoutOrNull(CsqttConstants.VkAutoHash.FINISH_CALLS_TIMEOUT_MS) {
-                                    finishCalls(
-                                        orphans.map { ActiveCall(it.callId, sha256Hex(it.hash)) },
-                                        token,
-                                        logResults = false,
-                                    )
-                                }
-                            }
-                            activeCalls.clear()
-                            clearStore(store, profile)
-                            return null
+                            // Живые звонки не выбрасываем: выходим из минта и
+                            // отдаём kept/частично заминченное общим путём ниже.
+                            break
                         }
                     }
 
@@ -191,6 +206,15 @@ object VkAutoCallsManager {
                     }
                 }
             }
+        } else if (selection.missing > 0) {
+            // Вердикт ещё в силе: минт не возобновляем, но живые ссылки ниже
+            // сохраняем и возвращаем — переиспользование вердиктом не запрещено.
+            log(
+                "vk_token_invalidated",
+                "VK-токен недействителен · новые calls.start остановлены, переиспользуем живые звонки",
+                95,
+                true,
+            )
         }
 
         if (minted.isNotEmpty() && minted.size < selection.missing) {
@@ -205,29 +229,7 @@ object VkAutoCallsManager {
         // Не-auto_api записи в реестре не наши: их не закрываем и оставляем на месте.
         // Счётчики падений берём из актуального реестра: параллельное восстановление
         // могло увеличить их, пока мы минчили, и стухший снимок не должен это затереть.
-        var claimed = 0
-        persistStore(store, profile) { current ->
-            val currentById = current.associateBy { it.callId }
-            val mergedKept = kept.map { entry ->
-                val stored = currentById[entry.callId]
-                if (stored == null) {
-                    entry
-                } else {
-                    entry.copy(
-                        failCount = maxOf(entry.failCount, stored.failCount),
-                        lastFailMs = listOfNotNull(entry.lastFailMs, stored.lastFailMs).maxOrNull(),
-                    )
-                }
-            }.map { entry ->
-                val claimedEntry = VkCallOwnerPolicy.claim(entry, userId)
-                if (claimedEntry.accountUserId != entry.accountUserId) claimed += 1
-                claimedEntry
-            }
-            val foreign = current.filter { it.mode != CsqttConstants.VkAutoHash.MODE_AUTO_API }
-            (mergedKept + minted + foreign)
-                .distinctBy { it.callId }
-                .take(CsqttConstants.Tunnel.MAX_VK_HASHES)
-        }
+        persistLiveCalls()
 
         if (kept.isNotEmpty()) {
             log(
@@ -250,6 +252,7 @@ object VkAutoCallsManager {
         if (BuildConfig.DEBUG) {
             Log.i(TAG, "ensure requested=$requested reused=${kept.size} minted=${minted.size} pruned=${pruned.size} claimed=$claimed")
         }
+        val liveCalls = kept + minted
         return if (hashes.isEmpty()) {
             null
         } else {
@@ -257,6 +260,7 @@ object VkAutoCallsManager {
                 hashes = hashes.joinToString(","),
                 requestedCalls = requested,
                 createdCalls = hashes.size,
+                calls = liveCalls,
             )
         }
     }

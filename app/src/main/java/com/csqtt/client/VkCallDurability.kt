@@ -29,8 +29,6 @@ internal object VkCallLifecyclePolicy {
 
     fun onStartFailure(): VkCallLifecycle = VkCallLifecycle.KEEP
 
-    fun onTokenInvalid(): VkCallLifecycle = VkCallLifecycle.FINISH
-
     /**
      * Logout не закрывает звонки сам по себе: ссылка принадлежит профилю и ждёт
      * возврата. Закрываем только когда токен выбрасывается и им ещё можно
@@ -55,6 +53,20 @@ internal data class VkCallSelection(
     /** Сколько звонков ещё нужно заминчить. */
     val missing: Int,
 )
+
+/**
+ * Коды VK API, которыми сервер сообщает «этот токен больше нельзя использовать».
+ *
+ * Набор один на всё приложение: им пользуются минт звонков, ретраи и событие
+ * `VK_TOKEN_INVALID` из Rust-клиента, поэтому дублирующиеся наборы в разных
+ * местах разъезжались бы. Кода 37 здесь нет: у VK это «invalid parameter», а не
+ * отказ авторизации, и он не должен парковать/портить аккаунт.
+ */
+internal object VkTokenInvalidPolicy {
+    val CODES: Set<Int> = setOf(4, 5, 27, 28)
+
+    fun isInvalid(code: Int): Boolean = code in CODES
+}
 
 /**
  * Кому принадлежит запись реестра.

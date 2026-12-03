@@ -202,8 +202,16 @@ sudo csqttctl status
    нормализует его в `--`.
 2. **Канал управления через stdin.** Kotlin пишет строки в stdin дочернего процесса; `rust-client/main.rs`
    в `start_control_input` принимает `PAUSE`, `RESUME`, `STOP`, `FINISH_VK_CALLS`, `CAPTCHA_RESULT|<payload>`,
-   `UPDATE_DOMAINS|<json>`, `UPDATE_DNS|<csv>`, `VK_JS_BOOTSTRAP:<base64>`. Канал считается **обязательным** — закрытый или
+   `UPDATE_DOMAINS|<json>`, `UPDATE_DNS|<csv>`, `VK_JS_BOOTSTRAP:<base64>`,
+   `VK_JOIN_BOOTSTRAP:<base64>`. Канал считается **обязательным** — закрытый или
    отдавший ошибку stdin отменяет туннель, когда включены события.
+
+   Звонок идёт по инфраструктуре OK (`api.ok.ru` / `calls.okcdn.ru`, `application_key=CGMMEJLGDIHBABABA`):
+   `messages.getCallToken` на `api.vk.ru` выдаёт call-token, OK открывает по нему сессию
+   (`auth.anonymLogin`) и отдаёт TURN через `vchat.getConversationParams(call_id)`, при ошибке —
+   `vchat.joinConversationByLink(hash)` с голым хешем, не полным URL. Наборы кодов ошибок у VK и OK
+   разные: `TokenInvalid` (4/5/27/28) распознаётся только в ответах VK (`RequestSite::Vk`); код `37` у VK —
+   «invalid parameter», а не мёртвый токен, и в набор не входит.
 3. **События в stdout.** Формат `__CSQTT_EVENT__|KIND|{json}`, отправляются только при `CSQTT_EVENTS=1`
    в окружении (Kotlin всегда его ставит). Определены в `rust-client/events.rs` (`EVENT_PREFIX`),
    продублированы в `Constants.kt` (`CSQTT_EVENT_PREFIX`), разбираются в `TunnelEventParser.kt`.

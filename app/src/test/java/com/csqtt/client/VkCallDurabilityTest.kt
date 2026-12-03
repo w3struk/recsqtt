@@ -266,10 +266,23 @@ class VkCallDurabilityTest {
 
     @Test
     fun lifecycleFinishesOnlyWhenTheTokenIsLostForGood() {
-        assertEquals(VkCallLifecycle.FINISH, VkCallLifecyclePolicy.onTokenInvalid())
         assertEquals(VkCallLifecycle.FINISH, VkCallLifecyclePolicy.onLogout(tokenStillValid = true))
         assertEquals(VkCallLifecycle.FINISH, VkCallLifecyclePolicy.onExplicitClose())
         assertEquals(VkCallLifecycle.KEEP, VkCallLifecyclePolicy.onLogout(tokenStillValid = false))
+    }
+
+    @Test
+    fun tokenInvalidCodesMatchTheRustContract() {
+        listOf(4, 5, 27, 28).forEach { code ->
+            assertTrue("code $code must invalidate the token", VkTokenInvalidPolicy.isInvalid(code))
+            assertTrue("VkApi must expose the same policy", code in VkApi.TOKEN_INVALID_CODES)
+        }
+        // 37 у VK — «invalid parameter», не отказ авторизации: он не должен
+        // парковать/портить аккаунт, поэтому в контракт VK_TOKEN_INVALID не входит.
+        assertFalse("code 37 must keep the token alive", 37 in VkApi.TOKEN_INVALID_CODES)
+        listOf(0, 6, 14, 37, 100, 951).forEach { code ->
+            assertFalse("code $code must keep the token alive", VkTokenInvalidPolicy.isInvalid(code))
+        }
     }
 
     @Test

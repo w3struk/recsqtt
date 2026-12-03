@@ -36,7 +36,7 @@ internal object ProfileEditorPolicy {
             return draft.copy(vkHashMode = CsqttConstants.VkAutoHash.MODE_AUTO_JS)
         }
         return draft.copy(
-            vkAuthMode = CsqttConstants.VkAuth.MODE_CALLS,
+            vkAuthMode = CsqttConstants.VkAuth.MODE_AUTO_API,
             vkHashMode = CsqttConstants.VkAutoHash.MODE_AUTO_API,
         )
     }

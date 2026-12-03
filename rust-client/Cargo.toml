@@ -47,6 +47,7 @@ uuid = { version = "1.24.0", features = ["v4"] }
 webpki-roots = "=1.0.9"
 getrandom = "0.4"
 x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+zeroize = "1.9.0"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31.3", features = ["socket", "uio"] }

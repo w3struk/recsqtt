@@ -15,9 +15,12 @@ internal object VkApi {
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 8_000
 
-    private val TOKEN_INVALID_CODES = setOf(4, 5, 27, 28)
+    /** Единственный набор «токен мёртв»: та же политика, что у события Rust. */
+    val TOKEN_INVALID_CODES: Set<Int>
+        get() = VkTokenInvalidPolicy.CODES
 
-    fun isTokenInvalid(error: VkApiResult.ApiError): Boolean = error.code in TOKEN_INVALID_CODES
+    fun isTokenInvalid(error: VkApiResult.ApiError): Boolean =
+        VkTokenInvalidPolicy.isInvalid(error.code)
 
     data class StartedCall(
         val callId: String,

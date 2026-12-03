@@ -20,6 +20,7 @@ pub struct Events {
     network_timeouts: Arc<AtomicUsize>,
     network_timeout_window_started: Arc<Mutex<Option<Instant>>>,
     unavailable_hashes: Arc<Mutex<HashSet<String>>>,
+    token_invalid_emitted: Arc<AtomicBool>,
 }
 
 impl Events {
@@ -36,6 +37,7 @@ impl Events {
             network_timeouts: Arc::new(AtomicUsize::new(0)),
             network_timeout_window_started: Arc::new(Mutex::new(None)),
             unavailable_hashes: Arc::new(Mutex::new(HashSet::new())),
+            token_invalid_emitted: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -194,6 +196,20 @@ impl Events {
                 || serde_json::json!({"hash": hash, "code": code}),
             );
         }
+    }
+
+    /// VK/OK отверг токен: событие ровно одно на процесс.
+    ///
+    /// Повторы от разных воркеров не должны превращаться в поток `ERROR`:
+    /// приложение по этому событию показывает один отказ, а не сотню.
+    pub fn token_invalid(&self, code: i64, message: &str) {
+        if self.token_invalid_emitted.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.emit(
+            "VK_TOKEN_INVALID",
+            || serde_json::json!({"code": code, "message": message}),
+        );
     }
 }
 
@@ -401,6 +417,25 @@ mod tests {
         assert_eq!(hashes.len(), 2);
         assert!(hashes.contains("dead-call"));
         assert!(hashes.contains("other-call"));
+    }
+
+    #[test]
+    fn token_invalid_is_emitted_once_per_process() {
+        let events = Events::new(false);
+        let clone = events.clone();
+        assert!(!events.token_invalid_emitted.load(Ordering::Acquire));
+        events.token_invalid(5, "Invalid token");
+        assert!(clone.token_invalid_emitted.load(Ordering::Acquire));
+        clone.token_invalid(5, "Invalid token");
+        assert!(events.token_invalid_emitted.load(Ordering::Acquire));
+        assert_eq!(
+            encode_event(
+                "VK_TOKEN_INVALID",
+                &serde_json::json!({"code": 5, "message": "Invalid token"}),
+            )
+            .as_deref(),
+            Some("__CSQTT_EVENT__|VK_TOKEN_INVALID|{\"code\":5,\"message\":\"Invalid token\"}")
+        );
     }
 
     #[test]

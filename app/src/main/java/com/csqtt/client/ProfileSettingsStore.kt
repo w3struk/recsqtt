@@ -521,6 +521,7 @@ class ProfileSettingsStore internal constructor(
             prefs.remove(getProfileKey(VK_ACCESS_TOKEN, profile))
             prefs.remove(getProfileKey(VK_ACCESS_TOKEN_USER_ID, profile))
         }
+        TunnelManager.resetTokenInvalid()
     }
 
     /**
@@ -833,8 +834,15 @@ class ProfileSettingsStore internal constructor(
         token: String,
         userId: String,
     ) {
+        val previous = readSecret(prefs, VK_ACCESS_TOKEN_ENCRYPTED, VK_ACCESS_TOKEN, profile)
         prefs.putSecret(VK_ACCESS_TOKEN_ENCRYPTED, VK_ACCESS_TOKEN, token, profile)
         prefs[getProfileKey(VK_ACCESS_TOKEN_USER_ID, profile)] = userId
+        // Вердикт `VK_TOKEN_INVALID` снимает только фактическая смена токена:
+        // повторное сохранение того же токена (обычное редактирование профиля)
+        // не должно снова разрешать `calls.start` мёртвым токеном.
+        if (previous != token) {
+            TunnelManager.resetTokenInvalid()
+        }
     }
 
     /**
@@ -951,9 +959,14 @@ class ProfileSettingsStore internal constructor(
     }
 
     private fun normalizedAuthMode(raw: String?): String = when (raw) {
-        CsqttConstants.VkAuth.MODE_CAPTCHA -> CsqttConstants.VkAuth.MODE_CAPTCHA
         CsqttConstants.VkAuth.MODE_AUTO_JS -> CsqttConstants.VkAuth.MODE_AUTO_JS
-        else -> CsqttConstants.VkAuth.MODE_CALLS
+        // Старые профили хранили уже не существующие в UI режимы: авторизация
+        // выводится из хеш-режима, и оба legacy-значения означают `auto_api`.
+        CsqttConstants.VkAuth.MODE_AUTO_API,
+        CsqttConstants.VkAuth.MODE_CAPTCHA,
+        CsqttConstants.VkAuth.MODE_CALLS,
+        -> CsqttConstants.VkAuth.MODE_AUTO_API
+        else -> CsqttConstants.VkAuth.MODE_AUTO_API
     }
 
     private fun normalizedHashMode(raw: String?): String = when (raw) {

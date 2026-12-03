@@ -13,6 +13,8 @@ object TunnelEventParser {
         data class Ready(val worker: Int, val message: String = "") : Event()
         data class ActiveZero(val message: String = "") : Event()
         data class CallUnavailable(val hash: String, val code: Int) : Event()
+        /** Rust: токен VK отвергнут, но живые звонки продолжают работать. */
+        data class TokenInvalid(val code: Int, val message: String) : Event()
         data object NetworkSuspect : Event()
         data object ServerRestart : Event()
         data class Config(val config: String) : Event()
@@ -72,6 +74,10 @@ object TunnelEventParser {
                 )
             }
             "NETWORK_SUSPECT" -> Event.NetworkSuspect
+            "VK_TOKEN_INVALID" -> Event.TokenInvalid(
+                code = payload.optInt("code", 0).coerceAtLeast(0),
+                message = payload.optString("message", ""),
+            )
             "SERVER_RESTART" -> if (payload.optString("source", "") == "panel") {
                 Event.ServerRestart
             } else {
