@@ -59,11 +59,13 @@
             </div>
             <div class="input-group" style="margin-bottom: 0;">
                 <label for="groupTokenSelect">Токен из реестра</label>
-                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                    <select id="groupTokenSelect" style="flex: 1 1 220px; min-width: 0;">
+                <div class="group-action-row">
+                    <select id="groupTokenSelect" class="group-action-control">
                         <option value="">без токена</option>
                     </select>
-                    <button class="btn btn-primary" style="flex-shrink: 0;" onclick="saveGroupTokenSelection()">Сохранить токен</button>
+                    <button type="button" class="btn btn-primary group-action-btn" onclick="saveGroupTokenSelection()" title="Сохранить токен" aria-label="Сохранить токен">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                    </button>
                 </div>
             </div>
             <div class="field-hint" style="margin-top: 6px;">Клиенты без собственного токена используют этот. Без токена публичная подписка отвечает 409.</div>
@@ -76,9 +78,11 @@
             </div>
             <div class="input-group" style="margin-bottom: 0;">
                 <label for="groupWorkersInput">Число потоков (0 = клиентские, 3–100)</label>
-                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                    <input type="number" id="groupWorkersInput" min="0" max="100" step="1" value="0" placeholder="0 (клиентские)" style="flex: 1 1 220px; min-width: 0;" oninput="markGroupWorkersDirty()">
-                    <button class="btn btn-primary" style="flex-shrink: 0;" onclick="saveGroupWorkers()">Сохранить потоки</button>
+                <div class="group-action-row">
+                    <input type="number" id="groupWorkersInput" class="group-action-control" min="0" max="100" step="1" value="0" placeholder="0 (клиентские)" oninput="markGroupWorkersDirty()">
+                    <button type="button" class="btn btn-primary group-action-btn" onclick="saveGroupWorkers()" title="Сохранить потоки" aria-label="Сохранить потоки">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                    </button>
                 </div>
             </div>
             <div class="field-hint" style="margin-top: 6px;">Значение по умолчанию для участников группы. Клиент со своим числом потоков его перекрывает. 0 снимает дефолт.</div>

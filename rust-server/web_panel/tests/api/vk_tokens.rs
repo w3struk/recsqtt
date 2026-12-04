@@ -13,16 +13,16 @@ async fn registry_crud_never_returns_the_secret() {
         .request(
             "POST",
             "/api/vk-tokens",
-            br#"{"label":"Main","token":"vk1.abcdefghijklmnop","user_id":"123"}"#.to_vec(),
+            br#"{"user_id":"123","token":"vk1.abcdefghijklmnop"}"#.to_vec(),
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let created: Value = serde_json::from_slice(&body).unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
-    assert_eq!(created["label"], "Main");
     assert_eq!(created["user_id"], "123");
     assert_eq!(created["preview"], "vk1.ab…mnop");
+    assert!(created.get("label").is_none(), "{created}");
     assert!(created.get("token").is_none(), "{created}");
     assert!(!String::from_utf8_lossy(&body).contains("abcdefghijklmnop"));
 
@@ -33,20 +33,19 @@ async fn registry_crud_never_returns_the_secret() {
     assert_eq!(list[0]["id"], id);
     assert!(list[0].get("token").is_none());
 
-    // Omitted token keeps the secret; a new token without user_id clears the owner.
+    // Omitted token and owner keep both values; the entry never loses its uid.
     let response = fixture
         .request(
             "PUT",
             &format!("/api/vk-tokens/{id}"),
-            br#"{"label":"Renamed"}"#.to_vec(),
+            br#"{"user_id":"456"}"#.to_vec(),
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     {
         let db = fixture.app.db.read().await;
-        assert_eq!(db.vk_tokens[&id].label, "Renamed");
+        assert_eq!(db.vk_tokens[&id].user_id, "456");
         assert_eq!(db.vk_tokens[&id].token, "vk1.abcdefghijklmnop");
-        assert_eq!(db.vk_tokens[&id].user_id.as_deref(), Some("123"));
     }
 
     let response = fixture
@@ -58,12 +57,31 @@ async fn registry_crud_never_returns_the_secret() {
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     let updated = json_body(response).await;
-    assert_eq!(updated["user_id"], Value::Null);
+    assert_eq!(updated["user_id"], "456");
     {
         let db = fixture.app.db.read().await;
         assert_eq!(db.vk_tokens[&id].token, "vk1.rotatedsecretvalue");
-        assert_eq!(db.vk_tokens[&id].user_id, None);
+        assert_eq!(db.vk_tokens[&id].user_id, "456");
     }
+
+    // An owner cannot be cleared: the registry has no ownerless entries.
+    let response = fixture
+        .request(
+            "PUT",
+            &format!("/api/vk-tokens/{id}"),
+            br#"{"user_id":null}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = fixture
+        .request(
+            "PUT",
+            &format!("/api/vk-tokens/{id}"),
+            br#"{"user_id":""}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(fixture.app.db.read().await.vk_tokens[&id].user_id, "456");
 }
 
 #[tokio::test]
@@ -73,8 +91,7 @@ async fn deleting_a_registry_entry_clears_group_and_client_references() {
         "vkt_ref".to_owned(),
         model::VkToken {
             id: "vkt_ref".to_owned(),
-            label: "Ref".to_owned(),
-            user_id: None,
+            user_id: "1".to_owned(),
             token: "vk1.referencedsecret".to_owned(),
         },
     );
@@ -109,7 +126,7 @@ async fn deleting_a_registry_entry_clears_group_and_client_references() {
 #[tokio::test]
 async fn creating_a_duplicate_pair_is_rejected() {
     let fixture = Fixture::new(Database::default()).await;
-    let body = br#"{"label":"A","token":"vk1.pairtoken","user_id":"100"}"#.to_vec();
+    let body = br#"{"user_id":"100","token":"vk1.pairtoken"}"#.to_vec();
     let response = fixture
         .request("POST", "/api/vk-tokens", body.clone())
         .await;
@@ -123,7 +140,7 @@ async fn creating_a_duplicate_pair_is_rejected() {
         .request(
             "POST",
             "/api/vk-tokens",
-            br#"{"label":"B","token":"vk1.pairtoken","user_id":"200"}"#.to_vec(),
+            br#"{"user_id":"200","token":"vk1.pairtoken"}"#.to_vec(),
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -131,13 +148,16 @@ async fn creating_a_duplicate_pair_is_rejected() {
 }
 
 #[tokio::test]
-async fn creating_a_token_requires_a_label_and_a_secret() {
+async fn creating_a_token_requires_an_owner_and_a_secret() {
     let fixture = Fixture::new(Database::default()).await;
     for body in [
-        br#"{"label":"","token":"vk1.xlongsecret"}"#.to_vec(),
-        br#"{"label":"A","token":""}"#.to_vec(),
-        br#"{"label":"A","token":"bad token"}"#.to_vec(),
-        br#"{"label":"A","token":"vk1.xlongsecret","user_id":"12a"}"#.to_vec(),
+        br#"{"token":"vk1.xlongsecret"}"#.to_vec(),
+        br#"{"user_id":null,"token":"vk1.xlongsecret"}"#.to_vec(),
+        br#"{"user_id":"","token":"vk1.xlongsecret"}"#.to_vec(),
+        br#"{"user_id":"123","token":""}"#.to_vec(),
+        br#"{"user_id":"123","token":"bad token"}"#.to_vec(),
+        br#"{"user_id":"12a","token":"vk1.xlongsecret"}"#.to_vec(),
+        br#"{"user_id":"123456789012345678901","token":"vk1.xlongsecret"}"#.to_vec(),
     ] {
         let response = fixture.request("POST", "/api/vk-tokens", body).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -152,8 +172,7 @@ async fn links_resolve_per_client_and_batch_vk_is_gone() {
         "vkt_group".to_owned(),
         model::VkToken {
             id: "vkt_group".to_owned(),
-            label: "Group".to_owned(),
-            user_id: Some("700".to_owned()),
+            user_id: "700".to_owned(),
             token: "vk1.group-link".to_owned(),
         },
     );
@@ -161,8 +180,7 @@ async fn links_resolve_per_client_and_batch_vk_is_gone() {
         "vkt_client".to_owned(),
         model::VkToken {
             id: "vkt_client".to_owned(),
-            label: "Client".to_owned(),
-            user_id: Some("800".to_owned()),
+            user_id: "800".to_owned(),
             token: "vk1.client-link".to_owned(),
         },
     );
@@ -254,8 +272,7 @@ async fn public_subscription_uses_client_then_group_and_409_without_any() {
             id.to_owned(),
             model::VkToken {
                 id: id.to_owned(),
-                label: id.to_owned(),
-                user_id: Some("42".to_owned()),
+                user_id: "42".to_owned(),
                 token: secret.to_owned(),
             },
         );

@@ -80,8 +80,7 @@ async fn settings_get_never_returns_the_registry_secret() {
         "vkt_secret".to_owned(),
         model::VkToken {
             id: "vkt_secret".to_owned(),
-            label: "Secret".to_owned(),
-            user_id: Some("123456".to_owned()),
+            user_id: "123456".to_owned(),
             token: "vk1.super-secret".to_owned(),
         },
     );

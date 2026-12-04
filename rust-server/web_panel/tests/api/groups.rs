@@ -1,10 +1,9 @@
 use super::*;
 
-fn registry_token(id: &str, token: &str, user_id: Option<&str>) -> model::VkToken {
+fn registry_token(id: &str, token: &str, user_id: &str) -> model::VkToken {
     model::VkToken {
         id: id.to_owned(),
-        label: id.to_owned(),
-        user_id: user_id.map(str::to_owned),
+        user_id: user_id.to_owned(),
         token: token.to_owned(),
     }
 }
@@ -45,16 +44,14 @@ async fn group_create_accepts_a_legacy_vk_token_as_a_registry_entry() {
     );
     let stored = &db.vk_tokens[&token_id];
     assert_eq!(stored.token, "vk1.group");
-    assert_eq!(stored.user_id.as_deref(), Some("111222"));
+    assert_eq!(stored.user_id, "111222");
 }
 
 #[tokio::test]
 async fn group_create_accepts_a_registry_token_id() {
     let mut db = Database::default();
-    db.vk_tokens.insert(
-        "vkt_x".to_owned(),
-        registry_token("vkt_x", "vk1.some", None),
-    );
+    db.vk_tokens
+        .insert("vkt_x".to_owned(), registry_token("vkt_x", "vk1.some", "1"));
     let fixture = Fixture::new(db).await;
     let response = fixture
         .request(
@@ -135,7 +132,7 @@ async fn group_update_legacy_alias_finds_or_creates_and_clears() {
             .clone()
             .expect("group token assigned");
         assert_eq!(db.vk_tokens[&token_id].token, "vk1.group");
-        assert_eq!(db.vk_tokens[&token_id].user_id.as_deref(), Some("777"));
+        assert_eq!(db.vk_tokens[&token_id].user_id, "777");
         token_id
     };
 
@@ -215,7 +212,7 @@ async fn shared_group_entry_is_not_rotated_or_deleted() {
     let mut db = Database::default();
     db.vk_tokens.insert(
         "vkt_shared".to_owned(),
-        registry_token("vkt_shared", "vk1.shared", Some("900")),
+        registry_token("vkt_shared", "vk1.shared", "900"),
     );
     db.groups.insert(
         "g_shared".to_owned(),
@@ -543,11 +540,11 @@ async fn group_clients_resolve_each_entry_not_once_per_group() {
     let mut db = Database::default();
     db.vk_tokens.insert(
         "vkt_g".to_owned(),
-        registry_token("vkt_g", "vk1.group-token", Some("1")),
+        registry_token("vkt_g", "vk1.group-token", "1"),
     );
     db.vk_tokens.insert(
         "vkt_c".to_owned(),
-        registry_token("vkt_c", "vk1.client-token", Some("2")),
+        registry_token("vkt_c", "vk1.client-token", "2"),
     );
     db.groups.insert(
         "g1".to_owned(),

@@ -281,8 +281,7 @@
         }
 
         function createClientInCurrentGroup() {
-            const group = (window.groupsData || []).find(g => g.id === window.currentViewingGroupId);
-            openNewClientDlg(window.currentViewingGroupId, group ? group.name : '');
+            openNewClientDlg(window.currentViewingGroupId);
         }
 
         async function copyClientSubLink(subUuid, btn) {

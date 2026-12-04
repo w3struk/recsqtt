@@ -55,7 +55,7 @@ pub(crate) async fn group_clients_get(
                 Ok(link) => (link, String::new()),
                 Err(message) => (String::new(), message.to_owned()),
             };
-            let (token_id, token_label, token_preview, token_source, has_group_vk_token) =
+            let (token_id, token_user_id, token_preview, token_source, has_group_vk_token) =
                 client_token_view(entry, &db);
             ClientInfo {
                 password: password.clone(),
@@ -82,7 +82,7 @@ pub(crate) async fn group_clients_get(
                 link_error,
                 has_group_vk_token,
                 token_id,
-                token_label,
+                token_user_id,
                 token_preview,
                 token_source,
                 sub_uuid: entry.sub_uuid.clone(),
@@ -103,7 +103,7 @@ pub(crate) struct GroupInfo {
     pub(crate) has_group_vk_token: bool,
     pub(crate) vk_token_preview: String,
     pub(crate) token_id: String,
-    pub(crate) token_label: String,
+    pub(crate) token_user_id: String,
     pub(crate) token_preview: String,
     pub(crate) token_source: String,
     pub(crate) member_count: usize,
@@ -116,7 +116,7 @@ pub(crate) struct GroupInfo {
 }
 
 /// Group-level token fields: the group always resolves from its own `token_id`
-/// (there is no higher level for a group). Returns id, label, preview, source
+/// (there is no higher level for a group). Returns id, user id, preview, source
 /// and the paired owner id.
 fn group_token_fields(
     group: &ClientGroup,
@@ -129,10 +129,10 @@ fn group_token_fields(
     {
         Some(token) => (
             token.id.clone(),
-            token.label.clone(),
+            token.user_id.clone(),
             mask_vk_token(&token.token),
             "group".to_owned(),
-            token.user_id.clone().unwrap_or_default(),
+            token.user_id.clone(),
         ),
         None => (
             String::new(),
@@ -146,7 +146,7 @@ fn group_token_fields(
 
 fn group_public_json(db: &model::Database, id: &str) -> serde_json::Value {
     let group = db.groups.get(id).expect("group exists");
-    let (token_id, token_label, token_preview, token_source, vk_token_user_id) =
+    let (token_id, token_user_id, token_preview, token_source, vk_token_user_id) =
         group_token_fields(group, db);
     serde_json::json!({
         "id": group.id.clone(),
@@ -156,7 +156,7 @@ fn group_public_json(db: &model::Database, id: &str) -> serde_json::Value {
         "vk_token_preview": token_preview.clone(),
         "vk_token_user_id": vk_token_user_id,
         "token_id": token_id,
-        "token_label": token_label,
+        "token_user_id": token_user_id,
         "token_preview": token_preview,
         "token_source": token_source,
         "workers": group.workers.unwrap_or(0),
@@ -179,7 +179,7 @@ pub(crate) async fn groups_get(State(state): State<WebState>) -> Response {
                 active_sessions += count_active_sessions(&state.app.sessions, _pass);
             }
         }
-        let (token_id, token_label, token_preview, token_source, vk_token_user_id) =
+        let (token_id, token_user_id, token_preview, token_source, vk_token_user_id) =
             group_token_fields(group, &db);
         list.push(GroupInfo {
             id: group.id.clone(),
@@ -189,7 +189,7 @@ pub(crate) async fn groups_get(State(state): State<WebState>) -> Response {
             has_group_vk_token: !token_id.is_empty(),
             vk_token_preview: token_preview.clone(),
             token_id,
-            token_label,
+            token_user_id,
             token_preview,
             token_source,
             member_count,
@@ -230,7 +230,6 @@ fn legacy_group_token_change(
     db: &mut model::Database,
     token: Option<&str>,
     user_id: Option<&str>,
-    label: &str,
 ) -> Result<Option<Option<String>>, &'static str> {
     let Some(raw) = token else {
         return Ok(None);
@@ -240,15 +239,13 @@ fn legacy_group_token_change(
         return Ok(Some(None));
     }
     let user_id = match user_id {
-        Some(raw) => normalize_vk_user_id(raw)?,
-        None => None,
+        Some(raw) => match normalize_vk_user_id(raw)? {
+            Some(user_id) => user_id,
+            None => return Err("VK user id is required"),
+        },
+        None => return Err("VK user id is required"),
     };
-    Ok(Some(Some(find_or_create_vk_token(
-        db,
-        &token,
-        user_id.as_deref(),
-        label,
-    ))))
+    Ok(Some(Some(find_or_create_vk_token(db, &token, &user_id))))
 }
 
 pub(crate) async fn groups_create(
@@ -276,7 +273,6 @@ pub(crate) async fn groups_create(
                 &mut db,
                 request.vk_token.as_deref(),
                 request.vk_token_user_id.as_deref(),
-                &name,
             ) {
                 Ok(change) => change.flatten(),
                 Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
@@ -359,14 +355,6 @@ pub(crate) async fn groups_update(
         } else {
             Vec::new()
         };
-        let label = request
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .or_else(|| db.groups.get(&id).map(|group| group.name.clone()))
-            .unwrap_or_else(|| "VK-токен группы".to_owned());
         let explicit = match normalize_token_reference(request.vk_token_id.clone(), &db) {
             Ok(requested) => requested,
             Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
@@ -377,7 +365,6 @@ pub(crate) async fn groups_update(
                 &mut db,
                 request.vk_token.as_deref(),
                 request.vk_token_user_id.as_deref(),
-                &label,
             ) {
                 Ok(change) => change,
                 Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),

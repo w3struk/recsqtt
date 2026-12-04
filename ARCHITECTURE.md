@@ -323,10 +323,12 @@ Android и ждёт ответа до 60 с; ждёт при этом тольк
   firewall-правила; адреса клиентов — `10.66.67.2`–`.250` (`get_next_ip`). Пакет из TUN выбирает маршрут по
   tunnel-IP в `tun_device::RouteTable` и уходит в воркер, обратно — в TUN. `ip_forward` и `MASQUERADE` для
   `10.66.67.0/24` ставит установщик.
-- **БД: SQLite `csqtt.db` в WAL.** `meta`, `passwords`, `client_groups`, `routing_rules`, `local_proxy_*`;
-  `meta.schema_version = 2`. Сохранение асинхронное (`DatabasePersistence`), при остановке — финальный сброс (1
-  с).
-- **Только schema 2.** Сервер поддерживает базы, созданные 2.5.2+ (`schema_version = 2`). Если `csqtt.db`
+- **БД: SQLite `csqtt.db` в WAL.** `meta`, `passwords`, `client_groups`, `routing_rules`, `vk_tokens`,
+  `local_proxy_*`; `meta.schema_version = 4`. Сохранение асинхронное (`DatabasePersistence`), при остановке —
+  финальный сброс (1 с).
+- **Схемы 2, 3 и 4.** Сервер принимает базы схем 2 и 3 и поднимает их до текущей 4 при открытии: схема 2
+  получает реестр VK-токенов, схема 3 — пересобранный `vk_tokens` без `label` (при записи без user id
+  обновление останавливается с явной ошибкой). Если `csqtt.db`
   старше или версию прочитать нельзя, старт отклоняется до открытия writer-соединения, TUN и панели:
   сначала нужно поставить 2.5.2, затем текущую версию. JSON-файлы старых баз (`passwords.json*`) не
   импортируются; установщик сохраняет их как данные. Копия `csqtt.db.pre-owner-migration` больше не
@@ -478,17 +480,19 @@ Android и ждёт ответа до 60 с; ждёт при этом тольк
   `connect?v=2&host=...&peer=...&password=...&token=...&user_id=...`; payload шифруется AES-256-GCM с ключом
   из `CSQTT_CIPHER_KEY_SEED` и кодируется base64url (`csqtt://<base64>`); QR рисует `qrcode.min.js`, ссылки
   отдают `/api/links` и карточки клиентов/групп.
-- **VK-креды.** Токены живут в реестре `VkToken`; клиент и группа ссылаются на запись через
-  `token_id`. В ссылку попадает effective-токен: `token_id` клиента, иначе `token_id` группы;
+- **VK-креды.** Токены живут в реестре `VkToken`; запись идентифицируется обязательным
+  VK user id (`user_id`, 1–20 цифр), отдельного имени-метки нет. Клиент и группа ссылаются на
+  запись через `token_id`. В ссылку попадает effective-токен: `token_id` клиента, иначе `token_id` группы;
   общего fallback нет. Публичная страница подписки клиента берёт тот же порядок (клиент → группа)
   и при отсутствии обоих отвечает 409. В панели без effective-токена create возвращает 400,
   update сохраняет метаданные и отдаёт 200 с пустым `link` и причиной в `link_error`. Хешей в панели
   и ссылке больше нет: клиент минтит их сам в `auto_api` или создаёт звонок в `auto_js`.
 - **Хранение.** `/etc/csqtt` (0700): `csqtt.db` (+WAL), `csqtt.env`, `install.json`, сертификаты,
   `letsencrypt.env`, `csqtt.log`; клиенты, группы, правила, DNS и `local_proxy` — в БД, сессии панели — в памяти.
-- **Импорт/экспорт.** `GET /api/export` — `version: 3`: реестр `vk_tokens` с полным секретом
+- **Импорт/экспорт.** `GET /api/export` — `version: 4`: реестр `vk_tokens` с полным секретом
   (только для авторизованного API) и `token_id` у клиентов и групп; `POST /api/import` принимает
-  v2 и v3 с флагами `import_clients`/`import_settings`, v2-токены мигрируют в реестр; занятый или чужой IP
+  v2, v3 и v4 с флагами `import_clients`/`import_settings`, v2-токены мигрируют в реестр
+  (v2-токен без user id пропускается с предупреждением в `warnings[]`); занятый или чужой IP
   заменяется следующим свободным.
 - **PWA и заголовки.** `CACHE_NAME = 'csqtt-panel-shell-2.5.4-pwa6'` (версию сверяет `check_versions.sh`).
   При заданном `CSQTT_WEB_SECRET_PATH` в корне нет ни одного PWA-ассета: корневой `manifest.webmanifest`

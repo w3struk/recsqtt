@@ -30,11 +30,10 @@ fn vk_user_id_accepts_digits_and_normalizes_empty_to_none() {
     assert!(normalize_vk_user_id(&"9".repeat(21)).is_err());
 }
 
-fn token(id: &str, secret: &str, user_id: Option<&str>) -> crate::model::VkToken {
+fn token(id: &str, secret: &str, user_id: &str) -> crate::model::VkToken {
     crate::model::VkToken {
         id: id.to_owned(),
-        label: id.to_owned(),
-        user_id: user_id.map(str::to_owned),
+        user_id: user_id.to_owned(),
         token: secret.to_owned(),
     }
 }
@@ -44,11 +43,11 @@ fn resolve_prefers_the_client_then_its_group() {
     let mut db = crate::model::Database::default();
     db.vk_tokens.insert(
         "vkt_group".to_owned(),
-        token("vkt_group", "group-token", Some("200")),
+        token("vkt_group", "group-token", "200"),
     );
     db.vk_tokens.insert(
         "vkt_client".to_owned(),
-        token("vkt_client", "client-token", Some("300")),
+        token("vkt_client", "client-token", "300"),
     );
     db.groups.insert(
         "g1".to_owned(),
@@ -87,7 +86,7 @@ fn resolve_dangling_references_fall_through_to_the_group() {
     let mut db = crate::model::Database::default();
     db.vk_tokens.insert(
         "vkt_group".to_owned(),
-        token("vkt_group", "group-token", None),
+        token("vkt_group", "group-token", "200"),
     );
     db.groups.insert(
         "g1".to_owned(),
@@ -116,16 +115,11 @@ fn resolve_dangling_references_fall_through_to_the_group() {
 #[test]
 fn find_or_create_dedupes_by_token_and_owner() {
     let mut db = crate::model::Database::default();
-    let first = find_or_create_vk_token(&mut db, "vk1.t", Some("100"), "A");
-    let same = find_or_create_vk_token(&mut db, "vk1.t", Some("100"), "B");
-    let other_owner = find_or_create_vk_token(&mut db, "vk1.t", Some("200"), "C");
-    let no_owner = find_or_create_vk_token(&mut db, "vk1.t", None, "D");
+    let first = find_or_create_vk_token(&mut db, "vk1.t", "100");
+    let same = find_or_create_vk_token(&mut db, "vk1.t", "100");
+    let other_owner = find_or_create_vk_token(&mut db, "vk1.t", "200");
     assert_eq!(first, same);
     assert_ne!(first, other_owner);
-    assert_ne!(first, no_owner);
-    assert_eq!(db.vk_tokens.len(), 3);
-    assert_eq!(
-        db.vk_tokens[&first].label, "A",
-        "an existing entry is not relabelled"
-    );
+    assert_eq!(db.vk_tokens.len(), 2);
+    assert_eq!(db.vk_tokens[&first].user_id, "100");
 }

@@ -1,10 +1,9 @@
 use super::*;
 
-fn registry_entry(id: &str, token: &str, user_id: Option<&str>) -> model::VkToken {
+fn registry_entry(id: &str, token: &str, user_id: &str) -> model::VkToken {
     model::VkToken {
         id: id.to_owned(),
-        label: id.to_owned(),
-        user_id: user_id.map(str::to_owned),
+        user_id: user_id.to_owned(),
         token: token.to_owned(),
     }
 }
@@ -14,7 +13,7 @@ async fn export_and_import_preserve_the_vk_registry() {
     let mut db = Database::default();
     db.vk_tokens.insert(
         "vkt_group".to_owned(),
-        registry_entry("vkt_group", "vk1.group", Some("300400")),
+        registry_entry("vkt_group", "vk1.group", "300400"),
     );
     db.groups.insert(
         "g1".to_owned(),
@@ -37,7 +36,7 @@ async fn export_and_import_preserve_the_vk_registry() {
     let source = Fixture::new(db).await;
     let export_body = source.export().await;
     let export: Value = serde_json::from_slice(&export_body).unwrap();
-    assert_eq!(export["version"], 3);
+    assert_eq!(export["version"], 4);
     assert_eq!(
         export["vk_tokens"]["vkt_group"]["token"], "vk1.group",
         "the export carries the full secret (auth-gated)"
@@ -51,7 +50,7 @@ async fn export_and_import_preserve_the_vk_registry() {
     {
         let db = target.app.db.read().await;
         assert_eq!(db.vk_tokens["vkt_group"].token, "vk1.group");
-        assert_eq!(db.vk_tokens["vkt_group"].user_id.as_deref(), Some("300400"));
+        assert_eq!(db.vk_tokens["vkt_group"].user_id, "300400");
         assert_eq!(db.groups["g1"].token_id.as_deref(), Some("vkt_group"));
         assert_eq!(
             db.passwords["client-password1"].token_id.as_deref(),
@@ -128,7 +127,7 @@ async fn import_v3_merges_by_pair_remaps_ids_and_warns_on_dangling_refs() {
     // Same exported id, different credential -> must be remapped to a fresh id.
     local.vk_tokens.insert(
         "vkt_shared".to_owned(),
-        registry_entry("vkt_shared", "vk1.local", Some("1")),
+        registry_entry("vkt_shared", "vk1.local", "1"),
     );
     let target = Fixture::new(local).await;
 
@@ -136,8 +135,8 @@ async fn import_v3_merges_by_pair_remaps_ids_and_warns_on_dangling_refs() {
         "exported_at": 1,
         "version": 3,
         "vk_tokens": {
-            "vkt_shared": {"id": "vkt_shared", "label": "Remote", "user_id": "2", "token": "vk1.remote"},
-            "vkt_dup": {"id": "vkt_dup", "label": "Dup", "user_id": "1", "token": "vk1.local"},
+            "vkt_shared": {"id": "vkt_shared", "user_id": "2", "token": "vk1.remote"},
+            "vkt_dup": {"id": "vkt_dup", "user_id": "1", "token": "vk1.local"},
         },
         "groups": {
             "g1": {"id": "g1", "name": "G", "token_id": "vkt_shared"},
@@ -170,7 +169,7 @@ async fn import_v3_merges_by_pair_remaps_ids_and_warns_on_dangling_refs() {
     let remote_id = db.groups["g1"].token_id.as_deref().expect("remapped group");
     assert_ne!(remote_id, "vkt_shared");
     assert_eq!(db.vk_tokens[remote_id].token, "vk1.remote");
-    assert_eq!(db.vk_tokens[remote_id].user_id.as_deref(), Some("2"));
+    assert_eq!(db.vk_tokens[remote_id].user_id, "2");
     assert_eq!(db.groups["g2"].token_id, None);
     assert_eq!(
         db.passwords["c1"].token_id.as_deref(),
@@ -178,6 +177,43 @@ async fn import_v3_merges_by_pair_remaps_ids_and_warns_on_dangling_refs() {
         "the remapped pair reuses the local id"
     );
     assert_eq!(db.passwords["c2"].token_id, None);
+}
+
+#[tokio::test]
+async fn import_v3_skips_registry_tokens_without_a_valid_owner() {
+    let target = Fixture::new(Database::default()).await;
+    let v3 = json!({
+        "exported_at": 1,
+        "version": 3,
+        "vk_tokens": {
+            "vkt_null": {"id": "vkt_null", "user_id": null, "token": "vk1.null"},
+            "vkt_bad": {"id": "vkt_bad", "user_id": "12a", "token": "vk1.bad"},
+            "vkt_ok": {"id": "vkt_ok", "user_id": "12", "token": "vk1.ok"},
+        },
+        "groups": {
+            "g1": {"id": "g1", "name": "G", "token_id": "vkt_null"},
+        },
+        "clients": [],
+    });
+    let body = serde_json::to_vec(&json!({"config": v3})).unwrap();
+    let response = target.request("POST", "/api/import", body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let answer: Value = serde_json::from_slice(&body).unwrap();
+    let warnings = answer["warnings"].as_array().unwrap();
+    let has = |needle: &str| {
+        warnings
+            .iter()
+            .any(|warning| warning.as_str().unwrap().contains(needle))
+    };
+    assert!(has("vkt_null"), "{warnings:?}");
+    assert!(has("vkt_bad"), "{warnings:?}");
+    assert!(has("ссылка снята"), "{warnings:?}");
+
+    let db = target.app.db.read().await;
+    assert_eq!(db.vk_tokens.len(), 1, "{:?}", db.vk_tokens);
+    assert!(db.vk_tokens.values().any(|token| token.token == "vk1.ok"));
+    assert_eq!(db.groups["g1"].token_id, None);
 }
 
 fn large_rule() -> RoutingRule {
@@ -372,7 +408,7 @@ async fn export_v3_has_owner_in_clients_and_no_main_password() {
     let fixture = Fixture::new(db).await;
 
     let export: Value = serde_json::from_slice(&fixture.export().await).unwrap();
-    assert_eq!(export["version"], 3);
+    assert_eq!(export["version"], 4);
     assert!(
         export.get("main_password").is_none(),
         "the export must not carry a separate owner password"

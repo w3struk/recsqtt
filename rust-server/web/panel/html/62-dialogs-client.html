@@ -1,12 +1,14 @@
     <dialog id="newDlg">
         <h2>Создание доступа</h2>
-        <div id="newDlgGroupNotice" style="display: none; font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">
-            Группа: <span id="newDlgGroupName" style="font-weight: 600; color: var(--text-muted);"></span>
-        </div>
-        <input type="hidden" id="newDlgGroupId" value="">
         <div class="input-group">
             <label for="cname">Имя клиента</label>
             <input id="cname" maxlength="128">
+        </div>
+        <div class="input-group">
+            <label for="new_group">Группа</label>
+            <select id="new_group" onchange="updateNewClientTokenHint()">
+                <option value="">Без группы</option>
+            </select>
         </div>
         <div class="input-group">
             <label for="days">Срок действия (0 = Бессрочно, 1-365 Ручной лимит)</label>

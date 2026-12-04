@@ -1,13 +1,28 @@
         function renderClientCard(x) {
             const expiryStr = x.expires ? new Date(x.expires * 1000).toLocaleDateString() : "∞ Бессрочно";
             const tokenSource = x.token_source || (x.has_group_vk_token ? 'group' : 'none');
-            const tokenLabel = x.token_label || 'VK-токен';
+            const tokenUserId = x.token_user_id || '';
+            const tokenLabel = tokenUserId ? `VK uid ${tokenUserId}` : 'VK-токен';
             const tokenText = tokenSource === 'client'
                 ? `${tokenLabel} · клиент`
                 : tokenSource === 'group'
                     ? `${tokenLabel} · группа`
                     : 'не назначен';
             const tokenStyle = tokenSource === 'none' ? 'color: var(--danger);' : '';
+            const group = x.group_id ? (window.groupsData || []).find(g => g && g.id === x.group_id) : null;
+            const clientWorkers = Number(x.workers) || 0;
+            const groupWorkers = group ? (Number(group.workers) || 0) : 0;
+            let workersText, workersBadgeClass;
+            if (clientWorkers >= 3 && clientWorkers <= 100) {
+                workersText = `Потоки: ${clientWorkers}`;
+                workersBadgeClass = 'badge active';
+            } else if (groupWorkers >= 3 && groupWorkers <= 100) {
+                workersText = `Потоки: ${groupWorkers} (группа)`;
+                workersBadgeClass = 'badge active';
+            } else {
+                workersText = 'Потоки: клиентские';
+                workersBadgeClass = 'badge inactive';
+            }
             return `
             <div class="client-card" onclick="openEditClientDlgByPassword('${esc(x.password)}')">
                 <div class="client-card-header">
@@ -16,6 +31,7 @@
                         <span title="${esc(x.name || 'Клиент')}">${esc(x.name || 'Клиент')}</span>
                     </div>
                     <div class="client-card-badges">
+                        <span class="${workersBadgeClass}">${workersText}</span>
                         <span class="badge ${x.active ? "active" : "inactive"}">${x.active ? "Участник" : "Неактивно"}</span>
                         <span class="badge presence-badge" data-presence="badge" data-last-online="${Number(x.last_online) || 0}" style="display: none;">в сети</span>
                     </div>
@@ -42,9 +58,20 @@
                         <span class="client-card-value" style="font-family: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;">↑ ${size(x.up)} / ↓ ${size(x.down)}</span>
                     </div>
                     <div class="client-card-row">
-                        <span class="client-card-label">Потоки:</span>
+                        <span class="client-card-label">Активные сессии:</span>
                         <span class="client-card-value">${x.active_sessions}</span>
                     </div>
+                    ${x.link ? `
+                    <div class="client-link-row">
+                        <input readonly class="client-link-input" value="${esc(x.link)}" title="Ссылка клиента" onclick="event.stopPropagation(); this.select()">
+                        <button type="button" class="client-link-btn" onclick="event.stopPropagation(); copyHubClientLink('${esc(x.password)}', this)" title="Копировать ссылку">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                        </button>
+                        <button type="button" class="client-link-btn" onclick="event.stopPropagation(); openQrModalForClient('${esc(x.password)}')" title="QR-код">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect><path d="M7 7h.01M17 7h.01M7 17h.01M17 17h.01"></path></svg>
+                        </button>
+                    </div>
+                    ` : ''}
                     ${x.link_error ? `
                     <div class="client-card-row">
                         <span class="client-card-value" style="color: var(--danger); font-size: 12px;">${esc(x.link_error)}</span>

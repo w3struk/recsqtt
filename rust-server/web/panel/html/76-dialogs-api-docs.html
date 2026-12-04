@@ -105,7 +105,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px;">
-                        Возвращает массив клиентов: расход трафика, статус активности, срок, <code>ip</code>, <code>sub_uuid</code> и <code>link</code>. Эффективный токен описан полями <code>token_id</code>, <code>token_label</code>, <code>token_preview</code> и <code>token_source</code> (<code>client</code>, <code>group</code> или <code>none</code>).
+                        Возвращает массив клиентов: расход трафика, статус активности, срок, <code>ip</code>, <code>sub_uuid</code> и <code>link</code>. Эффективный токен описан полями <code>token_id</code>, <code>token_user_id</code>, <code>token_preview</code> и <code>token_source</code> (<code>client</code>, <code>group</code> или <code>none</code>).
                     </p>
                     <p style="font-size: 11px; color: var(--primary);">
                         Фильтры (Query): <code>?group_id={id|root}</code>, <code>?active=true|false</code>, <code>?search=текст</code>.
@@ -303,7 +303,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted);">
-                        Возвращает все группы: <code>id</code>, <code>name</code>, привязанное правило <code>routing_rule_id</code>, эффективный токен <code>token_id</code>, <code>token_label</code>, <code>token_preview</code> и <code>token_source</code> (<code>group</code> или <code>none</code>), а также <code>workers</code> — дефолт числа потоков группы (<code>0</code> — дефолта нет, действуют настройки клиента). Полный секрет не возвращается.
+                        Возвращает все группы: <code>id</code>, <code>name</code>, привязанное правило <code>routing_rule_id</code>, эффективный токен <code>token_id</code>, <code>token_user_id</code>, <code>token_preview</code> и <code>token_source</code> (<code>group</code> или <code>none</code>), а также <code>workers</code> — дефолт числа потоков группы (<code>0</code> — дефолта нет, действуют настройки клиента). Полный секрет не возвращается.
                     </p>
                 </div>
             </div>
@@ -316,7 +316,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Создаёт группу. <code>vk_token_id</code> — id записи реестра, которая становится токеном группы; отсутствие поля, <code>null</code> или <code>""</code> — без токена. Токен группы используется ссылками её клиентов и нужен для публичной подписки. Секрет не возвращается: в ответе <code>token_id</code>, <code>token_label</code>, <code>token_preview</code>, <code>token_source</code> и производный <code>has_group_vk_token</code>. <code>workers</code> — дефолт числа потоков для участников: отсутствие поля или <code>0</code> — без дефолта, <code>3</code>–<code>100</code> — значение по умолчанию; клиент со своим <code>workers</code> его перекрывает. В ответе <code>workers</code> (<code>0</code> — дефолта нет). Legacy-поля <code>vk_token</code>/<code>vk_token_user_id</code> принимаются как алиас на один релиз.
+                        Создаёт группу. <code>vk_token_id</code> — id записи реестра, которая становится токеном группы; отсутствие поля, <code>null</code> или <code>""</code> — без токена. Токен группы используется ссылками её клиентов и нужен для публичной подписки. Секрет не возвращается: в ответе <code>token_id</code>, <code>token_user_id</code>, <code>token_preview</code>, <code>token_source</code> и производный <code>has_group_vk_token</code>. <code>workers</code> — дефолт числа потоков для участников: отсутствие поля или <code>0</code> — без дефолта, <code>3</code>–<code>100</code> — значение по умолчанию; клиент со своим <code>workers</code> его перекрывает. В ответе <code>workers</code> (<code>0</code> — дефолта нет). Legacy-поля <code>vk_token</code>/<code>vk_token_user_id</code> принимаются как алиас на один релиз.
                     </p>
                     <pre class="api-code-block"><code>{ "name": "VIP Клиенты", "routing_rule_id": "", "vk_token_id": "vkt_...", "workers": 0 }</code></pre>
                 </div>
@@ -377,9 +377,9 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Возвращает массив <code>[{id,label,user_id,preview}]</code>. Поля <code>token</code> в ответе нет.
+                        Возвращает массив <code>[{id,user_id,preview}]</code>. Поля <code>token</code> в ответе нет.
                     </p>
-                    <pre class="api-code-block"><code>[{ "id": "vkt_...", "label": "Основной", "user_id": "123456789", "preview": "vk1.ab…mnop" }]</code></pre>
+                    <pre class="api-code-block"><code>[{ "id": "vkt_...", "user_id": "123456789", "preview": "vk1.ab…mnop" }]</code></pre>
                 </div>
             </div>
 
@@ -391,9 +391,9 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        <code>label</code> обязателен (до 64 символов), <code>token</code> обязателен. <code>user_id</code> необязателен: только цифры, до 20 символов. Пара <code>(token, user_id)</code> уникальна; дубликат возвращает <code>409</code>.
+                        <code>user_id</code> обязателен (1–20 цифр) и задаёт владельца записи, <code>token</code> обязателен. Пара <code>(token, user_id)</code> уникальна; дубликат возвращает <code>409</code>.
                     </p>
-                    <pre class="api-code-block"><code>{ "label": "Основной", "token": "vk1.a...", "user_id": "123456789" }</code></pre>
+                    <pre class="api-code-block"><code>{ "user_id": "123456789", "token": "vk1.a..." }</code></pre>
                 </div>
             </div>
 
@@ -405,9 +405,9 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Частичное обновление: отсутствующий <code>label</code> не меняется; отсутствующий <code>token</code> оставляет секрет; новый <code>token</code> без <code>user_id</code> очищает владельца. <code>user_id: ""</code> очищает user id.
+                        Частичное обновление: отсутствующий <code>user_id</code> оставляет владельца, пустой или <code>null</code> <code>user_id</code> отклоняется <code>400</code> (снять владельца нельзя — только удалить запись); отсутствующий <code>token</code> оставляет секрет. Новый <code>token</code> без <code>user_id</code> сохраняет текущего владельца.
                     </p>
-                    <pre class="api-code-block"><code>{ "label": "Резервный", "token": "vk1.b...", "user_id": "123456789" }</code></pre>
+                    <pre class="api-code-block"><code>{ "token": "vk1.b...", "user_id": "123456789" }</code></pre>
                 </div>
             </div>
 
@@ -705,7 +705,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted);">
-                        <code>GET /api/export</code> выгружает JSON базы в формате <code>version: 3</code>: реестр <code>vk_tokens</code> с полным секретом (только для авторизованного API) и <code>token_id</code> у клиентов и групп. <code>POST /api/import</code> принимает v2 и v3 и производит умное слияние без потери трафика: v2-токены мигрируют в реестр, а <code>import_settings</code> реестр не трогает.
+                        <code>GET /api/export</code> выгружает JSON базы в формате <code>version: 4</code>: реестр <code>vk_tokens</code> с полным секретом (только для авторизованного API) и <code>token_id</code> у клиентов и групп. <code>POST /api/import</code> принимает v2, v3 и v4 (отсутствие <code>version</code> = v2) и производит умное слияние без потери трафика: v2-токены мигрируют в реестр, причём v2-токен без user id пропускается с предупреждением в <code>warnings[]</code>, а <code>import_settings</code> реестр не трогает.
                     </p>
                 </div>
             </div>

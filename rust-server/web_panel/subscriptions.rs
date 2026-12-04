@@ -91,10 +91,7 @@ pub(crate) async fn client_sub_page(
     // Public pages embed the client's own token first, then its group's; there
     // is no shared fallback.
     let (group_token, group_user_id) = match resolve(entry, &db) {
-        Some((token, _)) => (
-            token.token.as_str(),
-            token.user_id.as_deref().unwrap_or_default(),
-        ),
+        Some((token, _)) => (token.token.as_str(), token.user_id.as_str()),
         None => return (StatusCode::CONFLICT, SUBSCRIPTION_TOKEN_REQUIRED).into_response(),
     };
     let link = match make_entry_link(
@@ -148,10 +145,7 @@ pub(crate) async fn client_sub_json(
         entry.dtls_port
     };
     let (group_token, group_user_id) = match resolve(entry, &db) {
-        Some((token, _)) => (
-            token.token.as_str(),
-            token.user_id.as_deref().unwrap_or_default(),
-        ),
+        Some((token, _)) => (token.token.as_str(), token.user_id.as_str()),
         None => {
             return (
                 StatusCode::CONFLICT,

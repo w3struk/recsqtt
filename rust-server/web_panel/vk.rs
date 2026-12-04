@@ -52,7 +52,8 @@ pub(crate) fn normalize_vk_access_token(raw: &str) -> Result<String, &'static st
 }
 
 /// A VK user id is entered by hand in the panel: digits only, 1 to 20 of them.
-/// Empty input is valid and means "not set"; it is not an error.
+/// Empty input normalizes to `None`; registry callers reject that, because a
+/// registry entry always has an owner.
 pub(crate) fn normalize_vk_user_id(raw: &str) -> Result<Option<String>, &'static str> {
     let value = raw.trim();
     if value.is_empty() {
@@ -133,28 +134,25 @@ pub(crate) fn resolved_credentials<'a>(
     db: &'a model::Database,
 ) -> (&'a str, &'a str) {
     match resolve(entry, db) {
-        Some((token, _)) => (
-            token.token.as_str(),
-            token.user_id.as_deref().unwrap_or_default(),
-        ),
+        Some((token, _)) => (token.token.as_str(), token.user_id.as_str()),
         None => ("", ""),
     }
 }
 
 /// Find-or-create helper used by legacy group aliases, transfers and the API.
 /// Dedupe is by the `(token, user_id)` pair: the same string with another owner
-/// is a separate entry. Returns the registry id.
+/// is a separate entry. Returns the registry id. Callers must pass a validated,
+/// non-empty user id: the registry has no ownerless entries.
 pub(crate) fn find_or_create_vk_token(
     db: &mut model::Database,
     token: &str,
-    user_id: Option<&str>,
-    label: &str,
+    user_id: &str,
 ) -> String {
-    let user_id = user_id.map(str::trim).filter(|value| !value.is_empty());
+    let user_id = user_id.trim();
     if let Some(existing) = db
         .vk_tokens
         .values()
-        .find(|entry| entry.token == token && entry.user_id.as_deref() == user_id)
+        .find(|entry| entry.token == token && entry.user_id == user_id)
     {
         return existing.id.clone();
     }
@@ -163,12 +161,7 @@ pub(crate) fn find_or_create_vk_token(
         id.clone(),
         model::VkToken {
             id: id.clone(),
-            label: if label.trim().is_empty() {
-                "VK-токен".to_owned()
-            } else {
-                label.trim().to_owned()
-            },
-            user_id: user_id.map(str::to_owned),
+            user_id: user_id.to_owned(),
             token: token.to_owned(),
         },
     );
@@ -187,7 +180,6 @@ pub(crate) fn fresh_vk_token_id(db: &model::Database) -> String {
 fn token_public_json(token: &model::VkToken) -> serde_json::Value {
     serde_json::json!({
         "id": token.id.clone(),
-        "label": token.label.clone(),
         "user_id": token.user_id.clone(),
         "preview": mask_vk_token(&token.token),
     })
@@ -195,8 +187,6 @@ fn token_public_json(token: &model::VkToken) -> serde_json::Value {
 
 #[derive(Deserialize)]
 pub(crate) struct CreateVkTokenRequest {
-    #[serde(default)]
-    pub(crate) label: String,
     pub(crate) token: String,
     #[serde(default)]
     pub(crate) user_id: Option<String>,
@@ -212,10 +202,6 @@ pub(crate) async fn vk_tokens_create(
     State(state): State<WebState>,
     Json(request): Json<CreateVkTokenRequest>,
 ) -> Response {
-    let label = request.label.trim();
-    if label.is_empty() || label.chars().count() > 64 {
-        return (StatusCode::BAD_REQUEST, "invalid token label").into_response();
-    }
     let token = match normalize_vk_access_token(&request.token) {
         Ok(token) if !token.is_empty() => token,
         Ok(_) => return (StatusCode::BAD_REQUEST, "VK token is required").into_response(),
@@ -223,10 +209,15 @@ pub(crate) async fn vk_tokens_create(
     };
     let user_id = match request.user_id.as_deref() {
         Some(raw) => match normalize_vk_user_id(raw) {
-            Ok(value) => value,
+            Ok(Some(user_id)) => user_id,
+            Ok(None) => {
+                return (StatusCode::BAD_REQUEST, "VK user id is required").into_response();
+            }
             Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
         },
-        None => None,
+        None => {
+            return (StatusCode::BAD_REQUEST, "VK user id is required").into_response();
+        }
     };
     let (revision, response) = {
         let mut db = state.app.db.write().await;
@@ -242,7 +233,6 @@ pub(crate) async fn vk_tokens_create(
             id.clone(),
             model::VkToken {
                 id: id.clone(),
-                label: label.to_owned(),
                 user_id,
                 token,
             },
@@ -258,8 +248,6 @@ pub(crate) async fn vk_tokens_create(
 
 #[derive(Deserialize)]
 pub(crate) struct UpdateVkTokenRequest {
-    #[serde(default)]
-    pub(crate) label: Option<String>,
     #[serde(default)]
     pub(crate) token: Option<String>,
     #[serde(default, deserialize_with = "deserialize_tri_state")]
@@ -286,19 +274,14 @@ pub(crate) async fn vk_tokens_update(
     };
     let requested_user_id = match request.user_id {
         Some(Some(raw)) => match normalize_vk_user_id(&raw) {
-            Ok(value) => Some(value),
+            Ok(Some(user_id)) => Some(user_id),
+            Ok(None) => {
+                return (StatusCode::BAD_REQUEST, "VK user id is required").into_response();
+            }
             Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
         },
-        Some(None) => Some(None),
-        None => None,
-    };
-    let label = match request.label {
-        Some(label) => {
-            let label = label.trim().to_owned();
-            if label.is_empty() || label.chars().count() > 64 {
-                return (StatusCode::BAD_REQUEST, "invalid token label").into_response();
-            }
-            Some(label)
+        Some(None) => {
+            return (StatusCode::BAD_REQUEST, "VK user id is required").into_response();
         }
         None => None,
     };
@@ -308,15 +291,9 @@ pub(crate) async fn vk_tokens_update(
             return StatusCode::NOT_FOUND.into_response();
         };
         let next_token = requested_token.unwrap_or_else(|| existing.token.clone());
-        let next_user_id = if existing.token != next_token {
-            // A new secret without an explicit owner clears the old one.
-            requested_user_id.clone().unwrap_or(None)
-        } else {
-            requested_user_id
-                .clone()
-                .unwrap_or_else(|| existing.user_id.clone())
-        };
-        let next_label = label.unwrap_or_else(|| existing.label.clone());
+        // A rotated secret keeps the owner unless the request names another one:
+        // an entry never becomes ownerless.
+        let next_user_id = requested_user_id.unwrap_or_else(|| existing.user_id.clone());
         let duplicate = db.vk_tokens.values().any(|entry| {
             entry.id != id && entry.token == next_token && entry.user_id == next_user_id
         });
@@ -324,7 +301,6 @@ pub(crate) async fn vk_tokens_update(
             return (StatusCode::CONFLICT, "VK token already exists").into_response();
         }
         let token = db.vk_tokens.get_mut(&id).expect("checked vk token");
-        token.label = next_label;
         token.token = next_token;
         token.user_id = next_user_id;
         let response = token_public_json(db.vk_tokens.get(&id).expect("updated vk token"));

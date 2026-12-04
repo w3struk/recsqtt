@@ -1,21 +1,22 @@
-        async function openNewClientDlg(groupId = null, groupName = null) {
+        async function openNewClientDlg(groupId = null) {
             const targetGid = groupId || '';
+            const groups = window.groupsData || [];
+            const targetGroup = targetGid ? groups.find(g => g.id === targetGid) : null;
+            if (targetGid && !targetGroup) {
+                showToast("Группа не найдена, обновите список и попробуйте снова", "error");
+                return;
+            }
             const scopeClients = (window.clientsData || []).filter(c => (c.group_id || '') === targetGid);
             document.getElementById('cname').value = generateUniqueClientName(scopeClients.map(c => c.name));
             document.getElementById('days').value = '30';
             const workersInput = document.getElementById('new_workers');
             if (workersInput) workersInput.value = '0';
-            const groupNotice = document.getElementById('newDlgGroupNotice');
-            const groupNameSpan = document.getElementById('newDlgGroupName');
-            const groupIdInput = document.getElementById('newDlgGroupId');
-            if (groupId) {
-                groupNotice.style.display = 'block';
-                groupNameSpan.textContent = groupName || groupId;
-                groupIdInput.value = groupId;
-            } else {
-                groupNotice.style.display = 'none';
-                groupNameSpan.textContent = '';
-                groupIdInput.value = '';
+            const groupSelect = document.getElementById('new_group');
+            if (groupSelect) {
+                groupSelect.innerHTML = '<option value="">Без группы</option>' + groups.map(g =>
+                    `<option value="${esc(g.id)}">${esc(g.name || 'Без названия')}</option>`
+                ).join('');
+                groupSelect.value = targetGroup ? targetGid : '';
             }
             await ensureVkTokensLoaded(true);
             const tokenSelect = document.getElementById('newClientTokenSelect');
@@ -30,14 +31,14 @@
             const hint = document.getElementById('newClientTokenHint');
             if (!hint) return;
             const selected = (document.getElementById('newClientTokenSelect')?.value || '').trim();
-            const groupId = document.getElementById('newDlgGroupId')?.value || '';
+            const groupId = document.getElementById('new_group')?.value || '';
             const group = groupId
                 ? (window.groupsData || []).find(g => g.id === groupId)
                 : null;
             if (selected) {
                 hint.textContent = 'Будет назначен токен: ' + vkTokenDisplay(selected) + '.';
             } else if (group && group.has_group_vk_token) {
-                hint.textContent = 'Наследование: ' + (group.token_label || 'токен группы')
+                hint.textContent = 'Наследование: ' + (group.token_user_id ? 'VK uid ' + group.token_user_id : 'токен группы')
                     + (group.token_preview ? ' · ' + group.token_preview : '') + '.';
             } else {
                 hint.textContent = 'Без токена группы создание невозможно: выберите токен из реестра или задайте токен группы.';
@@ -49,7 +50,7 @@
             btn.textContent = 'Создание...'; btn.disabled = true;
 
             try {
-                const targetGid = document.getElementById('newDlgGroupId').value || "";
+                const targetGid = document.getElementById('new_group')?.value || "";
                 const targetGroup = targetGid
                     ? (window.groupsData || []).find(g => g.id === targetGid)
                     : null;
@@ -149,7 +150,7 @@
             if (selected) {
                 hint.textContent = 'Клиентский токен: ' + vkTokenDisplay(selected) + ' (важнее группового).';
             } else if (group && group.has_group_vk_token) {
-                hint.textContent = 'Наследование: ' + (group.token_label || 'токен группы')
+                hint.textContent = 'Наследование: ' + (group.token_user_id ? 'VK uid ' + group.token_user_id : 'токен группы')
                     + (group.token_preview ? ' · ' + group.token_preview : '') + '.';
             } else {
                 hint.textContent = 'Наследование: у группы нет токена — ссылка не будет создана.';

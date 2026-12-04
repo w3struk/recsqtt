@@ -3,7 +3,7 @@ use base64::Engine;
 use hkdf::Hkdf;
 use rand::{RngCore, rngs::OsRng};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -37,15 +37,25 @@ pub struct ClientGroup {
 /// A VK credential in the install-wide registry. `token` is write-only in the
 /// API: it is stored here and embedded into links/subscriptions, never echoed.
 /// Entries are unique by the `(token, user_id)` pair; the same token with a
-/// different owner is a separate credential.
+/// different owner is a separate credential. The user id is mandatory and names
+/// the entry in the panel.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VkToken {
     pub id: String,
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_as_empty")]
+    pub user_id: String,
     pub token: String,
+}
+
+/// v3 exports carry `"user_id": null` for a credential without an owner. The
+/// registry now requires an owner, so the import path reads null as an empty
+/// string and skips the entry instead of failing the whole payload.
+fn deserialize_null_as_empty<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -723,7 +733,7 @@ pub fn is_expired(entry: &PasswordEntry) -> bool {
     entry.expires_at != 0 && now() > entry.expires_at
 }
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 // The address an IMPORTED client gets: its own only when it is in this server's pool and no client already has it —
 // an export merged into a server with clients (or two clients of one export on one address) gave two clients one
@@ -821,8 +831,7 @@ CREATE TABLE IF NOT EXISTS client_groups (
 );
 CREATE TABLE IF NOT EXISTS vk_tokens (
     id      TEXT PRIMARY KEY,
-    label   TEXT NOT NULL,
-    user_id TEXT,
+    user_id TEXT NOT NULL,
     token   TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS routing_rules (
@@ -895,6 +904,7 @@ fn open_database_connection(config_dir: &Path) -> Result<Connection> {
     ensure_routing_rule_columns(&connection)?;
     ensure_client_group_columns(&connection)?;
     ensure_vk_registry(&connection)?;
+    ensure_vk_registry_schema(&connection)?;
     Ok(connection)
 }
 
@@ -939,8 +949,7 @@ fn ensure_vk_registry(connection: &Connection) -> Result<()> {
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS vk_tokens (
                 id      TEXT PRIMARY KEY,
-                label   TEXT NOT NULL,
-                user_id TEXT,
+                user_id TEXT NOT NULL,
                 token   TEXT NOT NULL
             );",
         )
@@ -954,15 +963,14 @@ fn ensure_vk_registry(connection: &Connection) -> Result<()> {
     let global_user_id = normalize_optional_vk_user_id(&global_user_id);
 
     let mut entries: Vec<VkToken> = Vec::new();
-    let global_id = if global_token.is_empty() {
-        None
-    } else {
-        Some(vk_migration_entry(
-            &mut entries,
-            global_token,
-            global_user_id.as_deref(),
-            "Общий",
-        ))
+    let mut ownerless_legacy = 0usize;
+    let global_id = match (global_token.is_empty(), global_user_id.as_deref()) {
+        (false, Some(user_id)) => Some(vk_migration_entry(&mut entries, global_token, user_id)),
+        (false, None) => {
+            ownerless_legacy += 1;
+            None
+        }
+        (true, _) => None,
     };
 
     let mut group_tokens: Vec<(String, String)> = Vec::new();
@@ -982,18 +990,24 @@ fn ensure_vk_registry(connection: &Connection) -> Result<()> {
             let assigned = if token.is_empty() {
                 global_id.clone()
             } else {
-                let user_id = normalize_optional_vk_user_id(user_id.as_deref().unwrap_or_default());
-                Some(vk_migration_entry(
-                    &mut entries,
-                    token,
-                    user_id.as_deref(),
-                    "Групповой",
-                ))
+                match normalize_optional_vk_user_id(user_id.as_deref().unwrap_or_default()) {
+                    Some(user_id) => Some(vk_migration_entry(&mut entries, token, &user_id)),
+                    None => {
+                        ownerless_legacy += 1;
+                        None
+                    }
+                }
             };
             if let Some(token_id) = assigned {
                 group_tokens.push((id, token_id));
             }
         }
+    }
+    if ownerless_legacy > 0 {
+        bail!(
+            "в legacy-базе {ownerless_legacy} VK-токенов без корректного user id: \
+             обновитесь до 2.5.4, заполните user id в панели и повторите обновление"
+        );
     }
     let mut client_tokens: Vec<(String, String)> = Vec::new();
     if let Some(global_id) = global_id.as_deref() {
@@ -1011,16 +1025,11 @@ fn ensure_vk_registry(connection: &Connection) -> Result<()> {
     }
     {
         let mut insert = transaction
-            .prepare("INSERT INTO vk_tokens (id, label, user_id, token) VALUES (?1, ?2, ?3, ?4)")
+            .prepare("INSERT INTO vk_tokens (id, user_id, token) VALUES (?1, ?2, ?3)")
             .context("prepare vk_tokens migration insert")?;
         for entry in &entries {
             insert
-                .execute(rusqlite::params![
-                    entry.id,
-                    entry.label,
-                    entry.user_id.as_deref(),
-                    entry.token
-                ])
+                .execute(rusqlite::params![entry.id, entry.user_id, entry.token])
                 .context("write migrated vk token")?;
         }
     }
@@ -1059,6 +1068,73 @@ fn ensure_vk_registry(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Upgrades a schema-3 `vk_tokens` table (which still had `label`) to the
+/// schema-4 shape. The guard is the actual table shape, so the rebuild is
+/// idempotent and a snapshot save cannot stamp schema 4 over the old table.
+fn ensure_vk_registry_schema(connection: &Connection) -> Result<()> {
+    let has_label = {
+        let mut statement = connection
+            .prepare("PRAGMA table_info(vk_tokens)")
+            .context("prepare vk_tokens schema check")?;
+        let columns = statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .context("read vk_tokens schema")?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("collect vk_tokens schema")?;
+        columns.iter().any(|column| column == "label")
+    };
+    if !has_label {
+        return Ok(());
+    }
+    let transaction = connection
+        .unchecked_transaction()
+        .context("begin vk registry schema transaction")?;
+    let invalid_owner: i64 = transaction
+        .query_row(
+            "SELECT COUNT(*) FROM vk_tokens
+             WHERE user_id IS NULL
+                OR TRIM(user_id) = ''
+                OR LENGTH(TRIM(user_id)) > 20
+                OR TRIM(user_id) GLOB '*[^0-9]*'",
+            [],
+            |row| row.get(0),
+        )
+        .context("count vk tokens without a valid user id")?;
+    if invalid_owner > 0 {
+        bail!(
+            "в реестре VK-токенов {invalid_owner} записей без корректного user id: \
+             заполните их на версии 2.5.4 или удалите эти записи из vk_tokens и \
+             повторите обновление"
+        );
+    }
+    transaction
+        .execute_batch(
+            "DROP TABLE IF EXISTS vk_tokens_v4;
+            CREATE TABLE vk_tokens_v4 (
+                id      TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                token   TEXT NOT NULL
+            );
+            INSERT INTO vk_tokens_v4 (id, user_id, token)
+                SELECT id, TRIM(user_id), token FROM vk_tokens;
+            DROP TABLE vk_tokens;
+            ALTER TABLE vk_tokens_v4 RENAME TO vk_tokens;",
+        )
+        .context("rebuild vk_tokens without label")?;
+    let schema_version = SCHEMA_VERSION.to_string();
+    transaction
+        .execute(
+            "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![schema_version],
+        )
+        .context("write schema version after vk registry rebuild")?;
+    transaction
+        .commit()
+        .context("commit vk registry schema transaction")?;
+    Ok(())
+}
+
 fn ensure_column(
     connection: &Connection,
     table: &str,
@@ -1084,20 +1160,21 @@ fn ensure_column(
     Ok(())
 }
 
+/// Legacy v2 fields and imports may carry an empty or malformed owner. The
+/// registry only accepts 1–20 digits, so anything else is treated as "not set"
+/// and the caller skips that credential instead of creating an ownerless entry.
 pub(crate) fn normalize_optional_vk_user_id(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    (!trimmed.is_empty()
+        && trimmed.len() <= 20
+        && trimmed.bytes().all(|byte| byte.is_ascii_digit()))
+    .then(|| trimmed.to_owned())
 }
 
-fn vk_migration_entry(
-    entries: &mut Vec<VkToken>,
-    token: &str,
-    user_id: Option<&str>,
-    label: &str,
-) -> String {
+fn vk_migration_entry(entries: &mut Vec<VkToken>, token: &str, user_id: &str) -> String {
     if let Some(existing) = entries
         .iter()
-        .find(|entry| entry.token == token && entry.user_id.as_deref() == user_id)
+        .find(|entry| entry.token == token && entry.user_id == user_id)
     {
         return existing.id.clone();
     }
@@ -1107,8 +1184,7 @@ fn vk_migration_entry(
     }
     entries.push(VkToken {
         id: id.clone(),
-        label: label.to_owned(),
-        user_id: user_id.map(str::to_owned),
+        user_id: user_id.to_owned(),
         token: token.to_owned(),
     });
     id
@@ -1332,22 +1408,16 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
     {
         let mut insert = transaction
             .prepare(
-                "INSERT INTO vk_tokens (id, label, user_id, token)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO vk_tokens (id, user_id, token)
+                 VALUES (?1, ?2, ?3)
                  ON CONFLICT(id) DO UPDATE SET
-                    label = excluded.label,
                     user_id = excluded.user_id,
                     token = excluded.token",
             )
             .context("prepare vk_tokens insert")?;
         for token in db.vk_tokens.values() {
             insert
-                .execute(rusqlite::params![
-                    token.id,
-                    token.label,
-                    token.user_id.as_deref(),
-                    token.token,
-                ])
+                .execute(rusqlite::params![token.id, token.user_id, token.token])
                 .with_context(|| format!("write vk token {}", token.id))?;
         }
     }
@@ -1625,7 +1695,7 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
     }
     {
         let mut select = connection
-            .prepare("SELECT id, label, user_id, token FROM vk_tokens")
+            .prepare("SELECT id, user_id, token FROM vk_tokens")
             .context("prepare vk_tokens select")?;
         let mut rows = select.query([]).context("read vk_tokens")?;
         while let Some(row) = rows.next()? {
@@ -1634,9 +1704,8 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
                 id.clone(),
                 VkToken {
                     id,
-                    label: row.get(1).unwrap_or_default(),
-                    user_id: row.get(2).ok().flatten(),
-                    token: row.get(3).unwrap_or_default(),
+                    user_id: row.get(1).unwrap_or_default(),
+                    token: row.get(2).unwrap_or_default(),
                 },
             );
         }
@@ -1731,7 +1800,9 @@ pub fn load_database(config_dir: &Path) -> Result<Database> {
 /// `load_database` and before anything else opens the writer connection.
 ///
 /// Supported: no database at all (fresh install), `schema_version=2` (migrated
-/// to the VK registry by `ensure_vk_registry`) and `schema_version=3`.
+/// to the VK registry by `ensure_vk_registry`), `schema_version=3` (upgraded to
+/// the label-free registry by `ensure_vk_registry_schema`) and
+/// `schema_version=4`.
 /// A database with a different or missing version, an unreadable one, or the
 /// retired JSON files without a database are all rejected. Retired JSON files
 /// next to a supported database are harmless leftovers: warn and leave them be.
@@ -1754,7 +1825,7 @@ pub fn ensure_supported_database(config_dir: &Path) -> Result<()> {
         return Ok(());
     }
     match read_schema_version(config_dir) {
-        Ok(Some(version)) if version == 2 || version == SCHEMA_VERSION => {}
+        Ok(Some(version)) if version == 2 || version == 3 || version == SCHEMA_VERSION => {}
         Ok(Some(version)) => bail!(
             "неподдерживаемая версия базы данных: schema_version={version}, требуется \
              {SCHEMA_VERSION}. Сначала обновитесь до 2.5.2 командой `install.sh --force`, \
@@ -2016,7 +2087,7 @@ mod tests {
         let error = super::ensure_supported_database(&dir)
             .expect_err("a database without schema_version must be refused")
             .to_string();
-        assert!(error.contains("schema_version=3"), "{error}");
+        assert!(error.contains("schema_version=4"), "{error}");
         assert!(error.contains("install.sh --force"), "{error}");
         assert_eq!(
             std::fs::read(dir.join("csqtt.db")).unwrap(),
@@ -2263,6 +2334,18 @@ mod tests {
     }
 
     #[test]
+    fn vk_token_reads_legacy_null_owner_as_empty() {
+        let token: super::VkToken =
+            serde_json::from_str(r#"{"id":"vkt_1","label":"Old","user_id":null,"token":"vk1.t"}"#)
+                .unwrap();
+        assert_eq!(token.user_id, "");
+        assert_eq!(token.token, "vk1.t");
+        let missing: super::VkToken =
+            serde_json::from_str(r#"{"id":"vkt_1","token":"vk1.t"}"#).unwrap();
+        assert_eq!(missing.user_id, "");
+    }
+
+    #[test]
     fn default_rule_has_preset_enabled() {
         assert!(RoutingRule::default().preset_apps);
     }
@@ -2282,8 +2365,7 @@ mod tests {
             "vkt_shared".to_owned(),
             super::VkToken {
                 id: "vkt_shared".to_owned(),
-                label: "Общий".to_owned(),
-                user_id: Some("100200300".to_owned()),
+                user_id: "100200300".to_owned(),
                 token: "vk1.shared-token".to_owned(),
             },
         );
@@ -2309,10 +2391,7 @@ mod tests {
         let restored = load_database(&directory).expect("load database");
 
         assert_eq!(restored.vk_tokens["vkt_shared"].token, "vk1.shared-token");
-        assert_eq!(
-            restored.vk_tokens["vkt_shared"].user_id.as_deref(),
-            Some("100200300")
-        );
+        assert_eq!(restored.vk_tokens["vkt_shared"].user_id, "100200300");
         assert_eq!(
             restored.groups["g1"].token_id.as_deref(),
             Some("vkt_shared")
@@ -2379,14 +2458,13 @@ mod tests {
             .values()
             .find(|token| token.token == "vk1.global")
             .expect("global entry");
-        assert_eq!(global.label, "Общий");
-        assert_eq!(global.user_id.as_deref(), Some("100"));
+        assert_eq!(global.user_id, "100");
         let group = db
             .vk_tokens
             .values()
             .find(|token| token.token == "vk1.group")
             .expect("group entry");
-        assert_eq!(group.user_id.as_deref(), Some("200"));
+        assert_eq!(group.user_id, "200");
 
         assert_eq!(
             db.groups["g_global"].token_id.as_deref(),
@@ -2428,7 +2506,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, "3");
+        assert_eq!(version, "4");
         drop(connection);
 
         // The meta guard, not the legacy columns, makes the migration idempotent.
@@ -2461,6 +2539,156 @@ mod tests {
         assert!(db.vk_tokens.is_empty());
         assert_eq!(db.groups["g1"].token_id, None);
         assert_eq!(db.passwords["root-client"].token_id, None);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn vk_registry_migration_rejects_an_ownerless_legacy_token() {
+        let directory = temp_dir("csqtt-vk-registry-ownerless-v2");
+        {
+            let connection =
+                rusqlite::Connection::open(directory.join(super::DATABASE_FILE)).unwrap();
+            connection.execute_batch(super::DATABASE_SCHEMA).unwrap();
+            connection
+                .execute_batch(
+                    "INSERT INTO meta (key, value) VALUES ('schema_version', '2');
+                     INSERT INTO meta (key, value) VALUES ('vk_access_token', 'vk1.legacy');
+                     INSERT INTO client_groups (id, name) VALUES ('g1', 'Group');",
+                )
+                .unwrap();
+        }
+        let error = load_database(&directory)
+            .expect_err("an ownerless legacy token must stop the v2 migration")
+            .to_string();
+        assert!(error.contains("без корректного user id"), "{error}");
+        let connection = rusqlite::Connection::open(directory.join(super::DATABASE_FILE)).unwrap();
+        let version = super::meta_value(&connection, "schema_version").unwrap();
+        assert_eq!(version.as_deref(), Some("2"));
+        assert_eq!(
+            super::meta_value(&connection, "vk_registry_migrated").unwrap(),
+            None
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn vk_registry_schema_four_rejects_a_non_digit_owner() {
+        let directory = temp_dir("csqtt-vk-registry-v4-invalid-owner");
+        {
+            let connection =
+                rusqlite::Connection::open(directory.join(super::DATABASE_FILE)).unwrap();
+            connection.execute_batch(super::DATABASE_SCHEMA).unwrap();
+            connection
+                .execute_batch(
+                    "DROP TABLE vk_tokens;
+                     CREATE TABLE vk_tokens (
+                         id      TEXT PRIMARY KEY,
+                         label   TEXT NOT NULL,
+                         user_id TEXT,
+                         token   TEXT NOT NULL
+                     );
+                     INSERT INTO vk_tokens (id, label, user_id, token)
+                         VALUES ('vkt_old', 'Старый', '12a', 'vk1.old');
+                     INSERT INTO meta (key, value) VALUES ('schema_version', '3');
+                     INSERT INTO meta (key, value)
+                         VALUES ('vk_registry_migrated', '1');",
+                )
+                .unwrap();
+        }
+        let error = load_database(&directory)
+            .expect_err("a non-digit owner must stop the upgrade")
+            .to_string();
+        assert!(error.contains("без корректного user id"), "{error}");
+        let connection = rusqlite::Connection::open(directory.join(super::DATABASE_FILE)).unwrap();
+        assert!(
+            columns_of(&connection, "vk_tokens")
+                .iter()
+                .any(|column| column == "label")
+        );
+        let version = super::meta_value(&connection, "schema_version").unwrap();
+        assert_eq!(version.as_deref(), Some("3"));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn vk_registry_schema_four_drops_label_and_keeps_entries() {
+        let directory = temp_dir("csqtt-vk-registry-v4");
+        {
+            let connection =
+                rusqlite::Connection::open(directory.join(super::DATABASE_FILE)).unwrap();
+            connection.execute_batch(super::DATABASE_SCHEMA).unwrap();
+            connection
+                .execute_batch(
+                    "DROP TABLE vk_tokens;
+                     CREATE TABLE vk_tokens (
+                         id      TEXT PRIMARY KEY,
+                         label   TEXT NOT NULL,
+                         user_id TEXT,
+                         token   TEXT NOT NULL
+                     );
+                     INSERT INTO vk_tokens (id, label, user_id, token)
+                         VALUES ('vkt_old', 'Общий', '100', 'vk1.old');
+                     INSERT INTO meta (key, value) VALUES ('schema_version', '3');
+                     INSERT INTO meta (key, value)
+                         VALUES ('vk_registry_migrated', '1');",
+                )
+                .unwrap();
+        }
+        super::ensure_supported_database(&directory).expect("schema 3 stays supported");
+        let db = load_database(&directory).expect("load schema 3 database");
+        assert_eq!(db.vk_tokens["vkt_old"].user_id, "100");
+        assert_eq!(db.vk_tokens["vkt_old"].token, "vk1.old");
+        let connection = rusqlite::Connection::open(directory.join(super::DATABASE_FILE)).unwrap();
+        assert!(
+            !columns_of(&connection, "vk_tokens")
+                .iter()
+                .any(|column| column == "label")
+        );
+        let version = super::meta_value(&connection, "schema_version").unwrap();
+        assert_eq!(version.as_deref(), Some("4"));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn vk_registry_schema_four_refuses_an_ownerless_entry() {
+        let directory = temp_dir("csqtt-vk-registry-v4-ownerless");
+        {
+            let connection =
+                rusqlite::Connection::open(directory.join(super::DATABASE_FILE)).unwrap();
+            connection.execute_batch(super::DATABASE_SCHEMA).unwrap();
+            connection
+                .execute_batch(
+                    "DROP TABLE vk_tokens;
+                     CREATE TABLE vk_tokens (
+                         id      TEXT PRIMARY KEY,
+                         label   TEXT NOT NULL,
+                         user_id TEXT,
+                         token   TEXT NOT NULL
+                     );
+                     INSERT INTO vk_tokens (id, label, user_id, token)
+                         VALUES ('vkt_old', 'Старый', NULL, 'vk1.old');
+                     INSERT INTO meta (key, value) VALUES ('schema_version', '3');
+                     INSERT INTO meta (key, value)
+                         VALUES ('vk_registry_migrated', '1');",
+                )
+                .unwrap();
+        }
+        let error = load_database(&directory)
+            .expect_err("an ownerless registry entry must stop the upgrade")
+            .to_string();
+        assert!(error.contains("без корректного user id"), "{error}");
+        let connection = rusqlite::Connection::open(directory.join(super::DATABASE_FILE)).unwrap();
+        assert!(
+            columns_of(&connection, "vk_tokens")
+                .iter()
+                .any(|column| column == "label")
+        );
+        let version = super::meta_value(&connection, "schema_version").unwrap();
+        assert_eq!(
+            version.as_deref(),
+            Some("3"),
+            "a refused upgrade must not stamp schema 4"
+        );
         let _ = std::fs::remove_dir_all(directory);
     }
 
@@ -2686,8 +2914,7 @@ mod tests {
             "vkt_group".to_owned(),
             super::VkToken {
                 id: "vkt_group".to_owned(),
-                label: "Group token".to_owned(),
-                user_id: Some("100200300".to_owned()),
+                user_id: "100200300".to_owned(),
                 token: "vk1.a.group_custom_token".to_owned(),
             },
         );
@@ -2713,10 +2940,7 @@ mod tests {
             restored.vk_tokens["vkt_group"].token,
             "vk1.a.group_custom_token"
         );
-        assert_eq!(
-            restored.vk_tokens["vkt_group"].user_id.as_deref(),
-            Some("100200300")
-        );
+        assert_eq!(restored.vk_tokens["vkt_group"].user_id, "100200300");
         let _ = std::fs::remove_dir_all(directory);
     }
 

@@ -66,8 +66,7 @@ async fn clients_get_with_empty_database_returns_empty_list() {
         "vkt_any".to_owned(),
         model::VkToken {
             id: "vkt_any".to_owned(),
-            label: "Any".to_owned(),
-            user_id: None,
+            user_id: "1".to_owned(),
             token: "vk1.any-token".to_owned(),
         },
     );
@@ -345,8 +344,7 @@ async fn clients_create_links_with_the_group_token_and_no_global_one() {
         "vkt_g1".to_owned(),
         model::VkToken {
             id: "vkt_g1".to_owned(),
-            label: "Групповой".to_owned(),
-            user_id: Some("777".to_owned()),
+            user_id: "777".to_owned(),
             token: "vk1.group-token".to_owned(),
         },
     );
@@ -391,8 +389,7 @@ fn registry_fixture() -> Database {
         "vkt_group".to_owned(),
         model::VkToken {
             id: "vkt_group".to_owned(),
-            label: "Групповой".to_owned(),
-            user_id: Some("777".to_owned()),
+            user_id: "777".to_owned(),
             token: "vk1.group-token".to_owned(),
         },
     );
@@ -400,8 +397,7 @@ fn registry_fixture() -> Database {
         "vkt_client".to_owned(),
         model::VkToken {
             id: "vkt_client".to_owned(),
-            label: "Клиентский".to_owned(),
-            user_id: Some("888".to_owned()),
+            user_id: "888".to_owned(),
             token: "vk1.client-token".to_owned(),
         },
     );

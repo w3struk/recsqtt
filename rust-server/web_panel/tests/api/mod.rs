@@ -175,8 +175,7 @@ mod secret_path {
             "vkt_global".to_owned(),
             model::VkToken {
                 id: "vkt_global".to_owned(),
-                label: "Общий".to_owned(),
-                user_id: Some("global-owner".to_owned()),
+                user_id: "global-owner".to_owned(),
                 token: "vk1.global".to_owned(),
             },
         );
@@ -184,8 +183,7 @@ mod secret_path {
             "vkt_group".to_owned(),
             model::VkToken {
                 id: "vkt_group".to_owned(),
-                label: "Групповой".to_owned(),
-                user_id: Some("777".to_owned()),
+                user_id: "777".to_owned(),
                 token: "vk1.group".to_owned(),
             },
         );

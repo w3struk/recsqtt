@@ -18,7 +18,7 @@ use serde::Serialize;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-/// Effective token fields for a client card: id, label, masked secret and
+/// Effective token fields for a client card: id, VK user id, masked secret and
 /// source. `has_group_vk_token` stays a derived `resolve(...).is_some()`.
 pub(crate) fn client_token_view(
     entry: &PasswordEntry,
@@ -27,7 +27,7 @@ pub(crate) fn client_token_view(
     match resolve(entry, db) {
         Some((token, source)) => (
             token.id.clone(),
-            token.label.clone(),
+            token.user_id.clone(),
             mask_vk_token(&token.token),
             source.as_str().to_owned(),
             true,
@@ -99,7 +99,7 @@ pub(crate) struct ClientInfo {
     #[serde(default)]
     pub(crate) token_id: String,
     #[serde(default)]
-    pub(crate) token_label: String,
+    pub(crate) token_user_id: String,
     /// Masked effective token; the secret itself never leaves the server.
     #[serde(default)]
     pub(crate) token_preview: String,
@@ -179,7 +179,7 @@ pub(crate) async fn clients_get(
             };
             let (active_sessions, live) = live_presence(&state.app.sessions, password);
             let (last_online, _) = protocol::presence_view(entry.last_online, live, current);
-            let (token_id, token_label, token_preview, token_source, has_group_vk_token) =
+            let (token_id, token_user_id, token_preview, token_source, has_group_vk_token) =
                 client_token_view(entry, &db);
             ClientInfo {
                 password: password.clone(),
@@ -202,7 +202,7 @@ pub(crate) async fn clients_get(
                 link_error,
                 has_group_vk_token,
                 token_id,
-                token_label,
+                token_user_id,
                 token_preview,
                 token_source,
                 sub_uuid: entry.sub_uuid.clone(),
@@ -609,7 +609,7 @@ pub(crate) async fn client_get(
             Ok(link) => (link, String::new()),
             Err(message) => (String::new(), message.to_owned()),
         };
-        let (token_id, token_label, token_preview, token_source, has_group_vk_token) =
+        let (token_id, token_user_id, token_preview, token_source, has_group_vk_token) =
             client_token_view(entry, &db);
         let info = ClientInfo {
             password: password.clone(),
@@ -636,7 +636,7 @@ pub(crate) async fn client_get(
             link_error,
             has_group_vk_token,
             token_id,
-            token_label,
+            token_user_id,
             token_preview,
             token_source,
             sub_uuid: entry.sub_uuid.clone(),

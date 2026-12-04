@@ -1029,9 +1029,10 @@ async fn async_main() -> Result<()> {
     }
 
     // Support floor: the database is absent (fresh install), schema_version=2
-    // (migrated to 3 on open), or schema_version=3. Refuse anything else before
-    // the writer connection, the TUN device, the certificate and the panel
-    // exist, so an old database is never half-read and user data stays untouched.
+    // (migrated to 4 on open), schema_version=3 (rebuilt to 4 on open), or
+    // schema_version=4. Refuse anything else before the writer connection, the
+    // TUN device, the certificate and the panel exist, so an old database is
+    // never half-read and user data stays untouched.
     model::ensure_supported_database(&args.config_dir)?;
 
     let mut db = load_database(&args.config_dir)?;
