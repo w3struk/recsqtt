@@ -248,7 +248,11 @@ object TunnelManager {
     val autoPausedForWifi = MutableStateFlow(false)
     /** Причина текущего ожидания из-за отсутствия физической сети; `null` — паузы нет. */
     internal val networkPauseReason = MutableStateFlow<PhysicalNetworkPauseReason?>(null)
-    /** В текущем процессе пришёл хотя бы один READY — данные реально могут идти. */
+    /**
+     * В текущем процессе есть хотя бы один живой поток — данные реально могут идти.
+     * `READY` поднимает признак, пустой `STATS` и `ACTIVE_ZERO` его снимают: после
+     * потери сети «Подключено» обязано погаснуть до следующего `READY`.
+     */
     internal val connected = MutableStateFlow(false)
     /** Порог медленного старта пройден, а READY так и не пришёл. */
     internal val connectionStalled = MutableStateFlow(false)
@@ -262,7 +266,7 @@ object TunnelManager {
 
     /**
      * Единый снимок для плитки и виджета. Собирается здесь, чтобы все поверхности
-     * показывали одно и то же: питание отдельно, соединение — только по READY.
+     * показывали одно и то же: питание отдельно, соединение — по живым потокам.
      */
     internal val connectionUiState: StateFlow<TunnelConnectionUiState> = run {
         val process = combine(running, starting, stopping) { running, starting, stopping ->
@@ -773,6 +777,14 @@ object TunnelManager {
                 val (retryConfig, recoveryJob, reportDropped) = synchronized(pendingRoutingReload) {
                     if (!isCurrent(identity)) return true
                     activeWorkers.value = active
+                    // «Подключено» живёт ровно столько, сколько в процессе есть
+                    // живой поток: после потери сети сессии умирают, и статус
+                    // обязан погаснуть, не дожидаясь перезапуска процесса.
+                    // Таймер по-прежнему поднимает только READY: счётчик его не
+                    // заменяет и не сдвигает начало сессии.
+                    val alive = active > 0
+                    connected.value = alive
+                    if (alive) connectionStalled.value = false
                     stats.value = msg
                     val recoveryJob = if (workerRecoveryPolicy.observe(active)) {
                         workerRecoveryJob.also { workerRecoveryJob = null }
@@ -808,6 +820,10 @@ object TunnelManager {
                 synchronized(pendingRoutingReload) {
                     if (!isCurrent(identity)) return true
                     activeWorkers.value = 0
+                    // Последний активный поток пропал — данных больше нет.
+                    // Без этого «Подключено» оставалось висеть до перезапуска
+                    // процесса, даже когда переподключаться было нечем.
+                    connected.value = false
                 }
                 scheduleWorkerZeroRecovery(identity)
             }

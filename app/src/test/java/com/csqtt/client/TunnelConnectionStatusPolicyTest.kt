@@ -162,11 +162,19 @@ class TunnelConnectionStatusPolicyTest {
     }
 
     @Test
-    fun timerHiddenBeforeFirstReady() {
-        assertFalse(showsSessionTimer(TunnelConnectionStatus.CONNECTING, 0L))
-        assertFalse(showsSessionTimer(TunnelConnectionStatus.NO_CONNECTION, 0L))
+    fun timerHiddenUntilASessionStarted() {
+        assertFalse(showsSessionTimer(TunnelConnectionStatus.CONNECTING, null))
+        assertFalse(showsSessionTimer(TunnelConnectionStatus.NO_CONNECTION, null))
         assertFalse(showsSessionTimer(TunnelConnectionStatus.CONNECTED, null))
         assertTrue(showsSessionTimer(TunnelConnectionStatus.CONNECTED, 0L))
+    }
+
+    @Test
+    fun startedSessionKeepsTimerWhileReconnecting() {
+        assertTrue(
+            "после потери сети таймер не должен пропадать на время переподключения",
+            showsSessionTimer(TunnelConnectionStatus.CONNECTING, 42L),
+        )
     }
 
     @Test

@@ -12,7 +12,7 @@ internal enum class TunnelConnectionStatus {
 
 /**
  * Снимок для плитки и виджета: питание процесса отдельно от статуса соединения,
- * чтобы «Подключено» не появлялось раньше первого READY.
+ * чтобы «Подключено» не появлялось раньше первого живого потока.
  */
 internal data class TunnelConnectionUiState(
     val powerOn: Boolean,
@@ -21,8 +21,9 @@ internal data class TunnelConnectionUiState(
 
 /**
  * Статус панели и уведомления. `running` — процесс запущен, `connected` — в текущем
- * процессе пришёл `READY`. Ожидания сети перекрывают всё, кроме пустых профилей и
- * остановки: в паузе процесс не работает, хотя панель должна объяснить ожидание.
+ * процессе есть живой поток (`READY`, ещё не снятый потерей всех потоков). Ожидания
+ * сети перекрывают всё, кроме пустых профилей и остановки: в паузе процесс не работает,
+ * хотя панель должна объяснить ожидание.
  */
 internal fun tunnelConnectionStatus(
     emptyProfiles: Boolean,
@@ -73,12 +74,14 @@ internal fun tunnelConnectionShortStatusText(status: TunnelConnectionStatus): St
 }
 
 /**
- * Таймер — длительность соединения, поэтому до первого `READY` его нет. Замороженное
- * значение показывается в ожидании и на остановке, если сессия успела начаться.
+ * Таймер — длительность соединения, поэтому до первого `READY` его нет. Начатое
+ * значение не прячется в ожидании, на остановке и во время переподключения: сессия
+ * живёт, пока жив процесс, а паузы сети вычитаются из отсчёта.
  */
 internal fun showsSessionTimer(status: TunnelConnectionStatus, uptimeSeconds: Long?): Boolean =
     uptimeSeconds != null && when (status) {
         TunnelConnectionStatus.CONNECTED,
+        TunnelConnectionStatus.CONNECTING,
         TunnelConnectionStatus.WAITING_WIFI,
         TunnelConnectionStatus.WAITING_NETWORK,
         TunnelConnectionStatus.STOPPING,
