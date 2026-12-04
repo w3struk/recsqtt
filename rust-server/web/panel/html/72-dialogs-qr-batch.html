@@ -21,13 +21,3 @@
             <button class="btn btn-primary" style="width: 100%;" onclick="document.getElementById('qrDlg').close()">Закрыть</button>
         </div>
     </dialog>
-
-    <!-- Confirmation Dialog for Batch Operations -->
-    <dialog id="batchConfirmDlg" style="max-width: 440px; width: min(440px, calc(100% - 24px));">
-        <h2 id="batchConfirmTitle" style="font-size: 20px; margin-bottom: 12px;">Подтверждение</h2>
-        <p id="batchConfirmMessage" style="font-size: 14px; color: var(--text-muted); line-height: 1.5; margin-bottom: 24px;"></p>
-        <div class="dlg-actions">
-            <button class="btn btn-ghost" onclick="document.getElementById('batchConfirmDlg').close()">Отмена</button>
-            <button class="btn btn-primary" id="batchConfirmSubmitBtn">Применить</button>
-        </div>
-    </dialog>

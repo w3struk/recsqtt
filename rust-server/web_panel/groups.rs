@@ -110,6 +110,9 @@ pub(crate) struct GroupInfo {
     pub(crate) up: i64,
     pub(crate) down: i64,
     pub(crate) active_sessions: usize,
+    /// Group-level default worker limit; 0 means "no default" (the client's
+    /// own settings apply).
+    pub(crate) workers: u32,
 }
 
 /// Group-level token fields: the group always resolves from its own `token_id`
@@ -156,6 +159,7 @@ fn group_public_json(db: &model::Database, id: &str) -> serde_json::Value {
         "token_label": token_label,
         "token_preview": token_preview,
         "token_source": token_source,
+        "workers": group.workers.unwrap_or(0),
     })
 }
 
@@ -192,6 +196,7 @@ pub(crate) async fn groups_get(State(state): State<WebState>) -> Response {
             up,
             down,
             active_sessions,
+            workers: group.workers.unwrap_or(0),
         });
     }
     Json(list).into_response()
@@ -202,14 +207,21 @@ pub(crate) struct CreateGroupRequest {
     pub(crate) name: String,
     /// Tri-state registry reference: absent falls back to the legacy alias,
     /// `null`/`""` clears, an id assigns.
-    #[serde(default, deserialize_with = "deserialize_tri_state_string")]
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
     pub(crate) vk_token_id: Option<Option<String>>,
     #[serde(default)]
     pub(crate) vk_token: Option<String>,
     #[serde(default)]
     pub(crate) vk_token_user_id: Option<String>,
+    /// Group default worker limit: absent/0 means none, 3..=100 sets it.
+    #[serde(default)]
+    pub(crate) workers: Option<u32>,
 }
 
+/// Deserializer for `Option<Option<u32>>`: a missing field becomes `None`, an
+/// explicit `null` becomes `Some(None)` and a number becomes
+/// `Some(Some(value))`. This is what lets an update distinguish "leave the
+/// default alone" from "clear it".
 /// Legacy `vk_token` alias on one release: a non-empty token finds-or-creates a
 /// registry entry and returns the change; an empty one clears the assignment;
 /// an absent field is no change. Existing entries are never rotated or deleted,
@@ -247,6 +259,10 @@ pub(crate) async fn groups_create(
     if name.is_empty() || name.len() > 64 {
         return (StatusCode::BAD_REQUEST, "invalid group name").into_response();
     }
+    let workers = match validate_workers(request.workers) {
+        Ok(workers) => workers,
+        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+    };
     let id = format!("grp_{}", random_token(8));
     let (revision, response) = {
         let mut db = state.app.db.write().await;
@@ -272,7 +288,7 @@ pub(crate) async fn groups_create(
                 id: id.clone(),
                 name,
                 routing_rule_id: String::new(),
-                workers: None,
+                workers,
                 token_id,
             },
         );
@@ -289,12 +305,16 @@ pub(crate) async fn groups_create(
 pub(crate) struct UpdateGroupRequest {
     pub(crate) name: Option<String>,
     pub(crate) routing_rule_id: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_tri_state_string")]
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
     pub(crate) vk_token_id: Option<Option<String>>,
     #[serde(default)]
     pub(crate) vk_token: Option<String>,
     #[serde(default)]
     pub(crate) vk_token_user_id: Option<String>,
+    /// Tri-state group default worker limit: absent keeps the current default,
+    /// `null`/0 clears it, 3..=100 sets it.
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    pub(crate) workers: Option<Option<u32>>,
 }
 
 pub(crate) async fn groups_update(
@@ -308,6 +328,15 @@ pub(crate) async fn groups_update(
             return (StatusCode::BAD_REQUEST, "invalid group name").into_response();
         }
     }
+    // A name-only or token-only update must not clear the default: `None` here
+    // means "keep", `Some(None)` means "clear", `Some(Some(w))` means "set".
+    let next_workers = match request.workers {
+        None => None,
+        Some(requested) => match validate_workers(requested) {
+            Ok(workers) => Some(workers),
+            Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+        },
+    };
     let (revision, affected) = {
         let mut db = state.app.db.write().await;
         // Снимок «до» строится по ПРЕЖНЕМУ значению привязки: после мутации
@@ -373,6 +402,9 @@ pub(crate) async fn groups_update(
             }
             if let Some(next) = next_token_id {
                 group.token_id = next;
+            }
+            if let Some(workers) = next_workers {
+                group.workers = workers;
             }
         }
         // Union «до» и «после»: участники группы попадают в оба набора (их

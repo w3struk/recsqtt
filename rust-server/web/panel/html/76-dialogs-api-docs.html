@@ -303,7 +303,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted);">
-                        Возвращает все группы: <code>id</code>, <code>name</code>, привязанное правило <code>routing_rule_id</code>, эффективный токен <code>token_id</code>, <code>token_label</code>, <code>token_preview</code> и <code>token_source</code> (<code>group</code> или <code>none</code>). Полный секрет не возвращается.
+                        Возвращает все группы: <code>id</code>, <code>name</code>, привязанное правило <code>routing_rule_id</code>, эффективный токен <code>token_id</code>, <code>token_label</code>, <code>token_preview</code> и <code>token_source</code> (<code>group</code> или <code>none</code>), а также <code>workers</code> — дефолт числа потоков группы (<code>0</code> — дефолта нет, действуют настройки клиента). Полный секрет не возвращается.
                     </p>
                 </div>
             </div>
@@ -316,9 +316,9 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Создаёт группу. <code>vk_token_id</code> — id записи реестра, которая становится токеном группы; отсутствие поля, <code>null</code> или <code>""</code> — без токена. Токен группы используется ссылками её клиентов и нужен для публичной подписки. Секрет не возвращается: в ответе <code>token_id</code>, <code>token_label</code>, <code>token_preview</code>, <code>token_source</code> и производный <code>has_group_vk_token</code>. Legacy-поля <code>vk_token</code>/<code>vk_token_user_id</code> принимаются как алиас на один релиз.
+                        Создаёт группу. <code>vk_token_id</code> — id записи реестра, которая становится токеном группы; отсутствие поля, <code>null</code> или <code>""</code> — без токена. Токен группы используется ссылками её клиентов и нужен для публичной подписки. Секрет не возвращается: в ответе <code>token_id</code>, <code>token_label</code>, <code>token_preview</code>, <code>token_source</code> и производный <code>has_group_vk_token</code>. <code>workers</code> — дефолт числа потоков для участников: отсутствие поля или <code>0</code> — без дефолта, <code>3</code>–<code>100</code> — значение по умолчанию; клиент со своим <code>workers</code> его перекрывает. В ответе <code>workers</code> (<code>0</code> — дефолта нет). Legacy-поля <code>vk_token</code>/<code>vk_token_user_id</code> принимаются как алиас на один релиз.
                     </p>
-                    <pre class="api-code-block"><code>{ "name": "VIP Клиенты", "routing_rule_id": "", "vk_token_id": "vkt_..." }</code></pre>
+                    <pre class="api-code-block"><code>{ "name": "VIP Клиенты", "routing_rule_id": "", "vk_token_id": "vkt_...", "workers": 0 }</code></pre>
                 </div>
             </div>
 
@@ -330,9 +330,9 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Обновляет имя, правило маршрутизации и VK-токен группы. <code>vk_token_id</code> — id записи реестра: поле отсутствует — оставить токен без изменений, <code>null</code>/<code>""</code> — снять токен, id — назначить запись. Legacy-поля <code>vk_token</code>/<code>vk_token_user_id</code> принимаются как алиас на один релиз.
+                        Обновляет имя, правило маршрутизации, VK-токен группы и дефолт числа потоков. <code>vk_token_id</code> — id записи реестра: поле отсутствует — оставить токен без изменений, <code>null</code>/<code>""</code> — снять токен, id — назначить запись. <code>workers</code> — tri-state: поле отсутствует — оставить дефолт без изменений (переименование или смена токена его не сбрасывают), <code>null</code> или <code>0</code> — снять дефолт, <code>3</code>–<code>100</code> — задать. Legacy-поля <code>vk_token</code>/<code>vk_token_user_id</code> принимаются как алиас на один релиз.
                     </p>
-                    <pre class="api-code-block"><code>{ "name": "Новое Имя Группы", "routing_rule_id": "rule_id_here", "vk_token_id": "vkt_..." }</code></pre>
+                    <pre class="api-code-block"><code>{ "name": "Новое Имя Группы", "routing_rule_id": "rule_id_here", "vk_token_id": "vkt_...", "workers": 12 }</code></pre>
                 </div>
             </div>
 

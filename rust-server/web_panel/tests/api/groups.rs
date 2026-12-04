@@ -295,6 +295,250 @@ async fn invalid_legacy_user_id_is_rejected_without_partial_write() {
 }
 
 #[tokio::test]
+async fn group_create_sets_the_default_worker_limit() {
+    let fixture = Fixture::new(Database::default()).await;
+    let response = fixture
+        .request(
+            "POST",
+            "/api/groups",
+            br#"{"name":"Workers","workers":35}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let group: Value = serde_json::from_slice(&body).unwrap();
+    let group_id = group["id"].as_str().unwrap().to_owned();
+    assert_eq!(group["workers"], 35);
+    assert_eq!(
+        fixture.app.db.read().await.groups[&group_id].workers,
+        Some(35)
+    );
+
+    let response = fixture.request("GET", "/api/groups", Vec::new()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let list: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(list[0]["workers"], 35);
+
+    // 0 is the same as "no default", both on input and in the response.
+    let response = fixture
+        .request(
+            "POST",
+            "/api/groups",
+            br#"{"name":"No default","workers":0}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let group: Value = serde_json::from_slice(&body).unwrap();
+    let group_id = group["id"].as_str().unwrap().to_owned();
+    assert_eq!(group["workers"], 0);
+    assert_eq!(fixture.app.db.read().await.groups[&group_id].workers, None);
+
+    // An absent field is also "no default".
+    let response = fixture
+        .request("POST", "/api/groups", br#"{"name":"Absent"}"#.to_vec())
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let group: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(group["workers"], 0);
+}
+
+#[tokio::test]
+async fn group_update_workers_is_tri_state() {
+    let fixture = Fixture::new(Database::default()).await;
+    let response = fixture
+        .request(
+            "POST",
+            "/api/groups",
+            br#"{"name":"Tri","workers":24}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let group: Value = serde_json::from_slice(&body).unwrap();
+    let group_id = group["id"].as_str().unwrap().to_owned();
+    async fn stored_workers(fixture: &Fixture, group_id: &str) -> Option<u32> {
+        fixture.app.db.read().await.groups[group_id].workers
+    }
+
+    // Name-only update keeps the default.
+    let response = fixture
+        .request(
+            "PUT",
+            &format!("/api/groups/{group_id}"),
+            br#"{"name":"Renamed"}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(stored_workers(&fixture, &group_id).await, Some(24));
+    {
+        let db = fixture.app.db.read().await;
+        assert_eq!(db.groups[&group_id].name, "Renamed");
+    }
+
+    // Token-only update keeps the default too.
+    let response = fixture
+        .request(
+            "PUT",
+            &format!("/api/groups/{group_id}"),
+            br#"{"vk_token_id":null}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(stored_workers(&fixture, &group_id).await, Some(24));
+
+    // A value sets it.
+    let response = fixture
+        .request(
+            "PUT",
+            &format!("/api/groups/{group_id}"),
+            br#"{"workers":40}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(stored_workers(&fixture, &group_id).await, Some(40));
+
+    // Explicit null clears it.
+    let response = fixture
+        .request(
+            "PUT",
+            &format!("/api/groups/{group_id}"),
+            br#"{"workers":null}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(stored_workers(&fixture, &group_id).await, None);
+
+    // A later name-only update must not resurrect or clear anything.
+    let response = fixture
+        .request(
+            "PUT",
+            &format!("/api/groups/{group_id}"),
+            br#"{"name":"Again"}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(stored_workers(&fixture, &group_id).await, None);
+
+    // 0 is the same clear on input.
+    let response = fixture
+        .request(
+            "PUT",
+            &format!("/api/groups/{group_id}"),
+            br#"{"workers":12}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(stored_workers(&fixture, &group_id).await, Some(12));
+    let response = fixture
+        .request(
+            "PUT",
+            &format!("/api/groups/{group_id}"),
+            br#"{"workers":0}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(stored_workers(&fixture, &group_id).await, None);
+}
+
+#[tokio::test]
+async fn group_workers_reject_out_of_range_values() {
+    let fixture = Fixture::new(Database::default()).await;
+    for value in [1, 2, 101, 4_294_967_295u32] {
+        let response = fixture
+            .request(
+                "POST",
+                "/api/groups",
+                serde_json::to_vec(&json!({"name": "G", "workers": value})).unwrap(),
+            )
+            .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "workers={value}"
+        );
+    }
+    assert!(
+        fixture.app.db.read().await.groups.is_empty(),
+        "a rejected create must not write a partial group"
+    );
+
+    let response = fixture
+        .request(
+            "POST",
+            "/api/groups",
+            br#"{"name":"G","workers":50}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let group: Value = serde_json::from_slice(&body).unwrap();
+    let group_id = group["id"].as_str().unwrap().to_owned();
+
+    for value in [1, 2, 101] {
+        let response = fixture
+            .request(
+                "PUT",
+                &format!("/api/groups/{group_id}"),
+                serde_json::to_vec(&json!({"workers": value})).unwrap(),
+            )
+            .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "workers={value}"
+        );
+        assert_eq!(
+            fixture.app.db.read().await.groups[&group_id].workers,
+            Some(50),
+            "a rejected update must keep the previous default"
+        );
+    }
+}
+
+#[test]
+fn group_workers_fill_only_clients_without_their_own() {
+    let mut db = Database::default();
+    db.groups.insert(
+        "g".to_owned(),
+        model::ClientGroup {
+            id: "g".to_owned(),
+            name: "G".to_owned(),
+            workers: Some(20),
+            ..Default::default()
+        },
+    );
+    db.passwords.insert(
+        "inherits".to_owned(),
+        PasswordEntry {
+            group_id: "g".to_owned(),
+            ..Default::default()
+        },
+    );
+    db.passwords.insert(
+        "overrides".to_owned(),
+        PasswordEntry {
+            group_id: "g".to_owned(),
+            workers: Some(7),
+            ..Default::default()
+        },
+    );
+    db.passwords
+        .insert("outside".to_owned(), PasswordEntry::default());
+
+    assert_eq!(db.resolve_worker_limit("inherits"), Some(20));
+    assert_eq!(db.resolve_worker_limit("overrides"), Some(7));
+    assert_eq!(db.resolve_worker_limit("outside"), None);
+
+    // Clearing the group default leaves a client without its own limit with none.
+    db.groups.get_mut("g").unwrap().workers = None;
+    assert_eq!(db.resolve_worker_limit("inherits"), None);
+    assert_eq!(db.resolve_worker_limit("overrides"), Some(7));
+}
+
+#[tokio::test]
 async fn group_clients_resolve_each_entry_not_once_per_group() {
     let mut db = Database::default();
     db.vk_tokens.insert(

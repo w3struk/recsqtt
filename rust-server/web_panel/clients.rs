@@ -58,7 +58,7 @@ pub(crate) struct CreateClientRequest {
     pub(crate) group_id: Option<String>,
     /// Tri-state per-client token override: absent keeps the current value,
     /// `null`/`""` clears it, an id assigns a registry entry.
-    #[serde(default, deserialize_with = "deserialize_tri_state_string")]
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
     pub(crate) vk_token_id: Option<Option<String>>,
 }
 

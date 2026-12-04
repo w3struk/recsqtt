@@ -27,23 +27,7 @@
                 <div class="field-hint">Клиент использует свой токен, иначе токен группы. Без эффективного токена ссылка не создаётся, а публичная подписка отвечает 409.</div>
             </div>
 
-            <div class="hub-field-block">
-                <label class="hub-field-label">Установить число потоков (0 = Клиентские настройки, 3-100 Ручной лимит)</label>
-                <div class="hub-field-row hub-workers-row">
-                    <input type="number" id="hubWorkersInput" class="hub-field-input hub-workers-input" min="0" max="100" value="0" placeholder="0 (Клиентские)">
-                    <div class="hub-field-actions">
-                        <button class="btn btn-primary hub-btn-apply" onclick="applyHubWorkersDirect()"><span class="hide-mobile">Установить число потоков</span><span class="show-mobile">Установить</span></button>
-                        <button class="btn btn-ghost hub-btn-clear" onclick="promptBatchAction('clear-workers')"><span class="hide-mobile">Сбросить число потоков</span><span class="show-mobile">Сбросить</span></button>
-                    </div>
-                </div>
-            </div>
-
             <div class="hub-bulk-footer">
-                <div style="display: flex; align-items: center; gap: 8px; font-size: 13px;">
-                    <input type="checkbox" id="hubSelectAll" onchange="toggleSelectAllHubClients(this.checked)" style="width: 16px; height: 16px; cursor: pointer; accent-color: var(--primary);">
-                    <label for="hubSelectAll" style="cursor: pointer; font-weight: 600;">Выбрать всех</label>
-                    <span id="hubSelectedCount" style="color: var(--text-muted); font-size: 12px;">(0 выбрано)</span>
-                </div>
                 <div class="hub-search-container" style="position: relative; width: 280px; max-width: 100%;">
                     <input type="text" id="hubSearchInput" class="hub-search-input" placeholder="Клиент (группа)..." oninput="handleHubSearch(this.value)" style="padding-left: 44px !important; padding-right: 32px !important;">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none;"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>

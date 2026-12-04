@@ -68,13 +68,14 @@ pub(crate) fn normalize_vk_user_id(raw: &str) -> Result<Option<String>, &'static
 /// an explicit `null` becomes `Some(None)` and a string becomes
 /// `Some(Some(value))`. This is what lets an update distinguish "leave the
 /// assignment alone" from "clear it".
-pub(crate) fn deserialize_tri_state_string<'de, D>(
+pub(crate) fn deserialize_tri_state<'de, D, T>(
     deserializer: D,
-) -> Result<Option<Option<String>>, D::Error>
+) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,
+    T: Deserialize<'de>,
 {
-    Option::<String>::deserialize(deserializer).map(Some)
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// Normalizes a tri-state token reference: absent means keep, `null`/`""` means
@@ -261,7 +262,7 @@ pub(crate) struct UpdateVkTokenRequest {
     pub(crate) label: Option<String>,
     #[serde(default)]
     pub(crate) token: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_tri_state_string")]
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
     pub(crate) user_id: Option<Option<String>>,
 }
 

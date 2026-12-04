@@ -1,3 +1,9 @@
+        let groupWorkersDirty = false;
+
+        function markGroupWorkersDirty() {
+            groupWorkersDirty = true;
+        }
+
         function openEditClientDlgByIndex(idx) {
             if (window.clientsData && window.clientsData[idx]) {
                 openEditClientDlg(window.clientsData[idx]);
@@ -11,6 +17,8 @@
 
         async function openNewGroupDlg() {
             document.getElementById('groupNameInput').value = 'Группа' + Math.floor(100 + Math.random() * 900);
+            const workersInput = document.getElementById('newGroupWorkersInput');
+            if (workersInput) workersInput.value = '0';
             await ensureVkTokensLoaded(true);
             const tokenSelect = document.getElementById('newGroupTokenSelect');
             if (tokenSelect) {
@@ -19,16 +27,30 @@
             document.getElementById('newGroupDlg').showModal();
         }
 
+        // Group workers are a default for members; 0 means "no default" and the
+        // per-client settings apply. Return null when the input is invalid.
+        function parseGroupWorkersInput(inputId) {
+            const raw = (document.getElementById(inputId)?.value || '0').trim();
+            const value = Number(raw);
+            if (!Number.isInteger(value) || value < 0 || (value > 0 && value < 3) || value > 100) {
+                showToast("Число потоков должно быть 0 (клиентские) или от 3 до 100", "error");
+                return null;
+            }
+            return value;
+        }
+
         async function createGroup() {
             const name = document.getElementById('groupNameInput').value.trim();
             if (!name) { showToast("Укажите имя группы", "error"); return; }
             const tokenId = (document.getElementById('newGroupTokenSelect')?.value || '').trim();
+            const workers = parseGroupWorkersInput('newGroupWorkersInput');
+            if (workers === null) return;
             const btn = document.getElementById('createGroupBtn');
             btn.disabled = true;
             try {
                 let r = await api("/api/groups", {
                     method: "POST",
-                    body: JSON.stringify({ name: name, vk_token_id: tokenId || null })
+                    body: JSON.stringify({ name: name, vk_token_id: tokenId || null, workers: workers })
                 });
                 if (r.ok) {
                     showToast("Группа создана");
@@ -127,16 +149,23 @@
                 document.getElementById('groupDlgTitle').textContent = group.name || 'Группа';
             }
             const hasToken = group.token_source === 'group' && !!group.token_id;
-            const tokenStatusEl = document.getElementById('groupTokenStatus');
-            if (tokenStatusEl) {
-                tokenStatusEl.textContent = hasToken
-                    ? ('Токен: ' + (group.token_label || 'VK-токен') + (group.token_preview ? ' · ' + group.token_preview : ''))
-                    : 'Токен не задан';
-                tokenStatusEl.style.color = hasToken ? 'var(--primary)' : 'var(--text-muted)';
-            }
             const tokenSelect = document.getElementById('groupTokenSelect');
             if (tokenSelect) {
                 tokenSelect.innerHTML = vkTokenOptionsHtml(hasToken ? group.token_id : '', 'без токена');
+            }
+            const groupWorkers = group.workers || 0;
+            const workersInput = document.getElementById('groupWorkersInput');
+            // The dialog refreshes on every stats tick; do not overwrite a value
+            // the user is editing right now.
+            if (workersInput && !groupWorkersDirty && document.activeElement !== workersInput) {
+                workersInput.value = String(groupWorkers);
+            }
+            const workersStatusEl = document.getElementById('groupWorkersStatus');
+            if (workersStatusEl) {
+                workersStatusEl.textContent = groupWorkers >= 3
+                    ? ('По умолчанию: ' + groupWorkers)
+                    : 'Клиентские настройки';
+                workersStatusEl.style.color = groupWorkers >= 3 ? 'var(--primary)' : 'var(--text-muted)';
             }
             const groupClients = (window.clientsData || []).filter(c => c.group_id === window.currentViewingGroupId);
             let sumUp = 0, sumDown = 0, sumSessions = 0;
@@ -186,12 +215,18 @@
         async function saveGroupTokenSelection() {
             const groupId = window.currentViewingGroupId;
             if (!groupId) return;
-            await ensureVkTokensLoaded(true);
+            // Читаем выбор до любых перерисовок: refreshCurrentGroupDlgView
+            // сбрасывает селект на текущий токен группы и стёр бы выбор.
             if (!vkTokensLoaded) {
-                showToast("Реестр токенов не загружен — назначение не изменено", "error");
+                await ensureVkTokensLoaded(true);
+                if (!vkTokensLoaded) {
+                    showToast("Реестр токенов не загружен — назначение не изменено", "error");
+                    return;
+                }
+                refreshCurrentGroupDlgView();
+                showToast("Реестр токенов загружен, выберите токен ещё раз", "error");
                 return;
             }
-            refreshCurrentGroupDlgView();
             const tokenId = (document.getElementById('groupTokenSelect')?.value || '').trim();
             const r = await api("/api/groups/" + encodeURIComponent(groupId), {
                 method: "PUT",
@@ -206,8 +241,28 @@
             }
         }
 
+        async function saveGroupWorkers() {
+            const groupId = window.currentViewingGroupId;
+            if (!groupId) return;
+            const workers = parseGroupWorkersInput('groupWorkersInput');
+            if (workers === null) return;
+            const r = await api("/api/groups/" + encodeURIComponent(groupId), {
+                method: "PUT",
+                body: JSON.stringify({ workers: workers })
+            });
+            if (r.ok) {
+                groupWorkersDirty = false;
+                showToast(workers === 0 ? "Дефолт числа потоков снят" : "Число потоков группы сохранено");
+                await loadClients();
+                if (window.currentViewingGroupId) refreshCurrentGroupDlgView();
+            } else {
+                showToast(await r.text(), "error");
+            }
+        }
+
         async function openGroupDlg(groupId) {
             window.currentViewingGroupId = groupId;
+            groupWorkersDirty = false;
             exitGroupInlineEdit();
             const gSearch = document.getElementById('groupSearchInput');
             if (gSearch) gSearch.value = '';

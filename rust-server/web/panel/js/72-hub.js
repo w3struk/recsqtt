@@ -1,5 +1,4 @@
         let currentHubFilterQuery = '';
-        const hubSelectedPasswords = new Set();
 
         let vkTokensCache = [];
         let vkTokensLoaded = false;
@@ -63,23 +62,16 @@
         }
 
         async function openLinksAndTokensDlg() {
-            hubSelectedPasswords.clear();
             currentHubFilterQuery = '';
             const searchInput = document.getElementById('hubSearchInput');
             if (searchInput) searchInput.value = '';
             const clearBtn = document.getElementById('hubSearchClearBtn');
             if (clearBtn) clearBtn.style.display = 'none';
 
-            const workersInput = document.getElementById('hubWorkersInput');
-            if (workersInput) workersInput.value = '0';
-            const selectAll = document.getElementById('hubSelectAll');
-            if (selectAll) selectAll.checked = false;
-
             editingVkTokenId = null;
             await ensureVkTokensLoaded(true);
             renderVkTokensList();
             renderHubClientsList();
-            updateHubSelectedCount();
             document.getElementById('linksAndTokensDlg').showModal();
         }
 
@@ -219,27 +211,12 @@
             showToast('Токен удалён');
         }
 
-        async function applyHubWorkersDirect() {
-            const input = document.getElementById('hubWorkersInput');
-            const w = parseInt(input ? input.value : '0', 10);
-            if (isNaN(w) || w < 0 || (w > 0 && w < 3) || w > 100) {
-                showToast("Число потоков должно быть 0 (клиентские) или от 3 до 100", "error");
-                return;
-            }
-            promptBatchAction('workers');
-        }
-
-        function renderHubClientsList(preservedChecked = null) {
+        function renderHubClientsList() {
             const container = document.getElementById('hubClientsList');
             if (!container) return;
-            if (preservedChecked !== null) {
-                hubSelectedPasswords.clear();
-                preservedChecked.forEach(p => hubSelectedPasswords.add(p));
-            }
             const allClients = window.clientsData || [];
             if (!allClients.length) {
                 container.innerHTML = '<div style="color: var(--text-muted); text-align: center; padding: 24px;">Нет созданных клиентов</div>';
-                updateHubSelectedCount();
                 return;
             }
 
@@ -332,7 +309,6 @@
 
             if (!displayClients.length) {
                 container.innerHTML = `<div style="color: var(--text-muted); text-align: center; padding: 24px;">По запросу «<b>${esc(q)}</b>» ничего не найдено</div>`;
-                updateHubSelectedCount();
                 return;
             }
 
@@ -344,14 +320,12 @@
                 if (c.workers && c.workers >= 3) {
                     badge += ` <span class="badge active" style="font-size: 11px;">Потоки: ${c.workers}</span>`;
                 }
-                const isChecked = hubSelectedPasswords.has(c.password);
                 const displayName = groupName ? `${c.name || 'Клиент'} (${groupName})` : (c.name || 'Клиент');
 
                 return `
                 <div style="background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;">
                     <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
                         <div style="display: flex; align-items: center; gap: 10px;">
-                            <input type="checkbox" class="hub-client-cb" value="${esc(c.password)}" ${isChecked ? 'checked' : ''} onchange="handleHubClientCbChange(this)" style="width: 16px; height: 16px; cursor: pointer; accent-color: var(--primary);">
                             <span style="font-weight: 600; font-size: 14px; color: var(--text-main);">${esc(displayName)}</span>
                             ${badge}
                         </div>
@@ -370,41 +344,6 @@
                 </div>
                 `;
             }).join('');
-
-            updateHubSelectedCount();
-        }
-
-        function handleHubClientCbChange(cb) {
-            if (cb.checked) {
-                hubSelectedPasswords.add(cb.value);
-            } else {
-                hubSelectedPasswords.delete(cb.value);
-            }
-            updateHubSelectedCount();
-        }
-
-        function toggleSelectAllHubClients(checked) {
-            const cbs = document.querySelectorAll('.hub-client-cb');
-            cbs.forEach(cb => {
-                cb.checked = checked;
-                if (checked) {
-                    hubSelectedPasswords.add(cb.value);
-                } else {
-                    hubSelectedPasswords.delete(cb.value);
-                }
-            });
-            updateHubSelectedCount();
-        }
-
-        function updateHubSelectedCount() {
-            const visibleCbs = document.querySelectorAll('.hub-client-cb');
-            const checkedCount = hubSelectedPasswords.size;
-            const countEl = document.getElementById('hubSelectedCount');
-            if (countEl) countEl.textContent = `(${checkedCount} выбрано)`;
-            const selectAll = document.getElementById('hubSelectAll');
-            if (selectAll) {
-                selectAll.checked = (visibleCbs.length > 0 && Array.from(visibleCbs).every(cb => cb.checked));
-            }
         }
 
         async function copyHubClientLink(password, btn = null) {
@@ -421,98 +360,5 @@
                 }
             } else {
                 showToast("Не удалось скопировать", "error");
-            }
-        }
-
-        let currentBatchAction = null;
-
-        function promptBatchAction(action) {
-            if (!hubSelectedPasswords.size) {
-                const checkedCbs = Array.from(document.querySelectorAll('.hub-client-cb:checked'));
-                checkedCbs.forEach(cb => hubSelectedPasswords.add(cb.value));
-            }
-            if (!hubSelectedPasswords.size) {
-                showToast("Выберите хотя бы одного клиента", "error");
-                return;
-            }
-            const count = hubSelectedPasswords.size;
-            const titleEl = document.getElementById('batchConfirmTitle');
-            const msgEl = document.getElementById('batchConfirmMessage');
-            const submitBtn = document.getElementById('batchConfirmSubmitBtn');
-
-            if (action === 'workers') {
-                const w = parseInt(document.getElementById('hubWorkersInput')?.value || '0', 10);
-                if (isNaN(w) || w < 0 || (w > 0 && w < 3) || w > 100) {
-                    showToast("Число потоков должно быть 0 или от 3 до 100", "error");
-                    return;
-                }
-                titleEl.textContent = "Установить число потоков";
-                msgEl.textContent = `Установить число потоков (${w === 0 ? 'Клиентские настройки (0)' : w}) для выбранных клиентов (${count} шт.)?`;
-                submitBtn.textContent = "Установить число потоков";
-                submitBtn.className = "btn btn-primary";
-            } else if (action === 'clear-workers') {
-                titleEl.textContent = "Сбросить число потоков";
-                msgEl.textContent = `Сбросить число потоков до клиентских настроек (0) для выбранных клиентов (${count} шт.)?`;
-                submitBtn.textContent = "Сбросить число потоков";
-                submitBtn.className = "btn btn-danger";
-            }
-            currentBatchAction = action;
-            submitBtn.onclick = executeBatchAction;
-            document.getElementById('batchConfirmDlg').showModal();
-        }
-
-        async function executeBatchAction() {
-            const action = currentBatchAction;
-            if (!action) return;
-            const checkedPasses = Array.from(hubSelectedPasswords);
-            const clients = (window.clientsData || []).filter(c => checkedPasses.includes(c.password));
-
-            const submitBtn = document.getElementById('batchConfirmSubmitBtn');
-            submitBtn.disabled = true;
-            submitBtn.textContent = "Применение...";
-
-            let workersVal = null;
-
-            if (action === 'workers') {
-                workersVal = parseInt(document.getElementById('hubWorkersInput')?.value || '0', 10) || 0;
-            } else if (action === 'clear-workers') {
-                workersVal = 0;
-                const winp = document.getElementById('hubWorkersInput');
-                if (winp) winp.value = '0';
-            }
-
-            try {
-                let successCount = 0;
-                for (const c of clients) {
-                    let remainingDays = 0;
-                    if (c.expires) {
-                        remainingDays = Math.max(1, Math.ceil((c.expires * 1000 - Date.now()) / 86400000));
-                    }
-                    const payload = {
-                        name: c.name || '',
-                        group_id: c.group_id || '',
-                        days: c.expires ? remainingDays : 0,
-                        peer_port: c.peer_port || window.serverDefaultPeerPort || 46000,
-                        local_port: c.local_port || 0,
-                        workers: (workersVal !== null) ? workersVal : (c.workers || 0)
-                    };
-                    const r = await api("/api/clients/" + encodeURIComponent(c.password), {
-                        method: "POST",
-                        body: JSON.stringify(payload)
-                    });
-                    if (r.ok) {
-                        successCount++;
-                    }
-                }
-                document.getElementById('batchConfirmDlg').close();
-                showToast(`Обновлено клиентов: ${successCount} из ${clients.length}`);
-                await loadClients();
-                renderHubClientsList();
-                updateHubSelectedCount();
-            } finally {
-                submitBtn.disabled = false;
-                submitBtn.className = "btn btn-primary";
-                submitBtn.textContent = "Подтвердить";
-                currentBatchAction = null;
             }
         }

@@ -72,14 +72,6 @@
             });
         });
 
-        document.getElementById('linksAndTokensDlg')?.addEventListener('close', () => {
-            const cbs = document.querySelectorAll('.hub-client-cb');
-            cbs.forEach(cb => cb.checked = false);
-            const selectAll = document.getElementById('hubSelectAll');
-            if (selectAll) selectAll.checked = false;
-            updateHubSelectedCount();
-        });
-
         document.getElementById('groupDlg')?.addEventListener('close', () => {
             if (typeof exitGroupInlineEdit === 'function') exitGroupInlineEdit();
         });
