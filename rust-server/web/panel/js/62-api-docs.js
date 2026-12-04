@@ -31,7 +31,7 @@
         }
 
         function switchApiDocsTab(tab) {
-            const tabs = ['clients', 'groups', 'subs', 'routing', 'system'];
+            const tabs = ['clients', 'groups', 'tokens', 'subs', 'routing', 'system'];
             tabs.forEach(t => {
                 const btn = document.getElementById('btnApiTab' + t.charAt(0).toUpperCase() + t.slice(1));
                 const pane = document.getElementById('apiPane' + t.charAt(0).toUpperCase() + t.slice(1));

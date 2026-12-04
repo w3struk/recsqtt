@@ -54,6 +54,11 @@ pub(crate) fn panel_router(app: Arc<App>) -> Router {
         )
         .route("/api/groups", get(groups_get).post(groups_create))
         .route("/api/groups/{id}", put(groups_update).delete(groups_delete))
+        .route("/api/vk-tokens", get(vk_tokens_get).post(vk_tokens_create))
+        .route(
+            "/api/vk-tokens/{id}",
+            put(vk_tokens_update).delete(vk_tokens_delete),
+        )
         .route(
             "/api/routing-rules",
             get(routing_rules_get)

@@ -54,6 +54,9 @@
             <button id="btnApiTabGroups" class="api-tab-btn" onclick="switchApiDocsTab('groups')">
                 📁 Группы
             </button>
+            <button id="btnApiTabTokens" class="api-tab-btn" onclick="switchApiDocsTab('tokens')">
+                🔑 Токены
+            </button>
             <button id="btnApiTabSubs" class="api-tab-btn" onclick="switchApiDocsTab('subs')">
                 🔗 Подписки
             </button>
@@ -75,7 +78,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Создает ключ доступа. Если <code>password</code> не указан, сервер сгенерирует надежный криптостойкий пароль. В ответе возвращаются готовая ссылка <code>link</code> (<code>csqtt://...</code>) и срок <code>expires</code>. Ссылка всегда содержит эффективный VK токен — токен группы, иначе общий. Если ни того, ни другого нет, клиент не создаётся и возвращается <code>400</code> с текстом <code>VK-токен не задан для группы или глобально</code>.
+                        Создает ключ доступа. Если <code>password</code> не указан, сервер сгенерирует надежный криптостойкий пароль. В ответе возвращаются готовая ссылка <code>link</code> (<code>csqtt://...</code>) и срок <code>expires</code>. Ссылка всегда содержит эффективный VK токен: сначала токен клиента из реестра, иначе токен группы. Если ни того, ни другого нет, клиент не создаётся и возвращается <code>400</code> с текстом <code>нужен VK-токен клиента или группы</code>.
                     </p>
                     <div class="api-code-label">Тело запроса (JSON):</div>
                     <pre class="api-code-block"><code>{
@@ -84,6 +87,7 @@
   "password": "custom_pass",       // опционально (мин. 4 символа)
   "peer_port": 46000,             // опционально (UDP порт)
   "group_id": "group_id_here",     // опционально (привязка к группе)
+  "vk_token_id": "vkt_..."         // опционально: токен из реестра; нет поля = наследовать токен группы
 }</code></pre>
                     <div class="api-code-label" style="margin-top: 8px;">Пример curl:</div>
                     <pre class="api-code-block"><code>curl -X POST https://example.com/api/clients \
@@ -101,7 +105,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px;">
-                        Возвращает массив клиентов: расход трафика, статус активности, срок, <code>ip</code>, <code>sub_uuid</code> и <code>link</code>.
+                        Возвращает массив клиентов: расход трафика, статус активности, срок, <code>ip</code>, <code>sub_uuid</code> и <code>link</code>. Эффективный токен описан полями <code>token_id</code>, <code>token_label</code>, <code>token_preview</code> и <code>token_source</code> (<code>client</code>, <code>group</code> или <code>none</code>).
                     </p>
                     <p style="font-size: 11px; color: var(--primary);">
                         Фильтры (Query): <code>?group_id={id|root}</code>, <code>?active=true|false</code>, <code>?search=текст</code>.
@@ -130,9 +134,9 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Изменение имени, срока, UDP-порта или группы. Ссылка пересобирается с эффективным VK токеном целевой группы; если его нет, метаданные сохраняются, ответ <code>200</code>, <code>link</code> пустой, причина в <code>link_error</code>:
+                        Изменение имени, срока, UDP-порта, группы или VK-токена. <code>vk_token_id</code> — id записи реестра: поле отсутствует — оставить назначение, <code>null</code>/<code>""</code> — снять клиентский токен и наследовать групповой, id — назначить запись. Ссылка пересобирается с эффективным токеном; если его нет, метаданные сохраняются, ответ <code>200</code>, <code>link</code> пустой, причина в <code>link_error</code>:
                     </p>
-                    <pre class="api-code-block"><code>{ "name": "Новое Имя", "days": 60, "peer_port": 46000, "group_id": "" }</code></pre>
+                    <pre class="api-code-block"><code>{ "name": "Новое Имя", "days": 60, "peer_port": 46000, "group_id": "", "vk_token_id": "vkt_..." }</code></pre>
                 </div>
             </div>
 
@@ -225,22 +229,11 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted);">
-                        Возвращает компактный массив объектов всех клиентов и мастер-пароля. У каждого элемента есть <code>link</code> (<code>csqtt://...</code>) и <code>link_error</code>: если эффективный VK-токен (групповой или общий) не задан, <code>link</code> пустой, а причина — в <code>link_error</code>. Отдельного поля <code>sub_link</code> нет: адрес подписки собирается из <code>sub_uuid</code> как <code>/{sub_uuid}/sub</code>.
+                        Возвращает компактный массив объектов всех клиентов и мастер-пароля. У каждого элемента есть <code>link</code> (<code>csqtt://...</code>) и <code>link_error</code>: если эффективный VK-токен (клиентский из реестра или групповой) не задан, <code>link</code> пустой, а причина — в <code>link_error</code>. Отдельного поля <code>sub_link</code> нет: адрес подписки собирается из <code>sub_uuid</code> как <code>/{sub_uuid}/sub</code>.
                     </p>
-                </div>
-            </div>
-
-            <div class="api-card">
-                <div class="api-card-header">
-                    <span class="api-method post">POST</span>
-                    <span class="api-path">/api/links/batch-vk</span>
-                    <span class="api-desc">Общий VK токен для ссылок без группового</span>
-                </div>
-                <div class="api-card-body">
-                    <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Сохраняет только общий VK токен и его user id. Персональных переключателей у клиентов нет: ссылка использует токен группы, иначе общий. Публичные страницы подписки общий токен не отдают никогда.
+                    <p style="font-size: 12px; color: var(--text-muted); margin-top: 8px;">
+                        Массовая установка общего VK-токена удалена; запрос с JSON-телом отвечает <code>410 Gone</code> с подсказкой использовать реестр (без JSON-тела возможен <code>415/422</code> от фреймворка). Задавайте токены через <code>/api/vk-tokens</code> и назначайте их клиентам или группам.
                     </p>
-                    <pre class="api-code-block"><code>{ "vk_token": "vk1.a..." }</code></pre>
                 </div>
             </div>
 
@@ -310,7 +303,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted);">
-                        Возвращает все группы: <code>id</code>, <code>name</code>, ограничение скорости <code>rate_limit_mbps</code>, привязанное правило <code>routing_rule_id</code> и маскированный <code>vk_token_preview</code> (первые/последние символы токена).
+                        Возвращает все группы: <code>id</code>, <code>name</code>, привязанное правило <code>routing_rule_id</code>, эффективный токен <code>token_id</code>, <code>token_label</code>, <code>token_preview</code> и <code>token_source</code> (<code>group</code> или <code>none</code>). Полный секрет не возвращается.
                     </p>
                 </div>
             </div>
@@ -323,9 +316,9 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Создаёт группу. <code>vk_token</code> и <code>vk_token_user_id</code> задают собственный VK-токен группы: он используется ссылками её клиентов и обязателен для публичной подписки. Токен write-only — полный токен никогда не возвращается в ответах API; в ответе есть <code>has_group_vk_token</code> и маскированный <code>vk_token_preview</code> (первые/последние символы). <code>vk_token_user_id</code> учитывается только вместе с непустым токеном.
+                        Создаёт группу. <code>vk_token_id</code> — id записи реестра, которая становится токеном группы; отсутствие поля, <code>null</code> или <code>""</code> — без токена. Токен группы используется ссылками её клиентов и нужен для публичной подписки. Секрет не возвращается: в ответе <code>token_id</code>, <code>token_label</code>, <code>token_preview</code>, <code>token_source</code> и производный <code>has_group_vk_token</code>. Legacy-поля <code>vk_token</code>/<code>vk_token_user_id</code> принимаются как алиас на один релиз.
                     </p>
-                    <pre class="api-code-block"><code>{ "name": "VIP Клиенты", "routing_rule_id": "", "vk_token": "vk1.a...", "vk_token_user_id": "123456789" }</code></pre>
+                    <pre class="api-code-block"><code>{ "name": "VIP Клиенты", "routing_rule_id": "", "vk_token_id": "vkt_..." }</code></pre>
                 </div>
             </div>
 
@@ -337,9 +330,9 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Обновляет имя, правило маршрутизации и VK-токен группы. <code>vk_token</code> — write-only и никогда не возвращается. Не передавайте <code>vk_token</code>, чтобы оставить токен без изменений; пустая строка <code>""</code> очищает токен и <code>vk_token_user_id</code>; непустой токен заменяет пару, а отсутствующий <code>vk_token_user_id</code> сбрасывает user id.
+                        Обновляет имя, правило маршрутизации и VK-токен группы. <code>vk_token_id</code> — id записи реестра: поле отсутствует — оставить токен без изменений, <code>null</code>/<code>""</code> — снять токен, id — назначить запись. Legacy-поля <code>vk_token</code>/<code>vk_token_user_id</code> принимаются как алиас на один релиз.
                     </p>
-                    <pre class="api-code-block"><code>{ "name": "Новое Имя Группы", "routing_rule_id": "rule_id_here", "vk_token": "vk1.a...", "vk_token_user_id": "123456789" }</code></pre>
+                    <pre class="api-code-block"><code>{ "name": "Новое Имя Группы", "routing_rule_id": "rule_id_here", "vk_token_id": "vkt_..." }</code></pre>
                 </div>
             </div>
 
@@ -370,7 +363,69 @@
             </div>
         </div>
 
-        <!-- TAB 3: Subscriptions -->
+        <!-- TAB 3: VK token registry -->
+        <div id="apiPaneTokens" style="display: none; flex-direction: column; gap: 12px; margin-bottom: 20px;">
+            <div style="background: color-mix(in srgb, var(--primary) 8%, transparent); border: 1px solid color-mix(in srgb, var(--primary) 20%, transparent); border-radius: 10px; padding: 10px 14px; font-size: 12px; color: var(--text-muted); line-height: 1.5;">
+                <strong style="color: #60a5fa;">Единственный источник:</strong> VK-токены хранятся в реестре. Клиент и группа ссылаются на запись через <code>token_id</code>; эффективный токен — клиентский, иначе групповой. Полный секрет write-only и не возвращается, только маска <code>preview</code>.
+            </div>
+
+            <div class="api-card">
+                <div class="api-card-header">
+                    <span class="api-method get">GET</span>
+                    <span class="api-path">/api/vk-tokens</span>
+                    <span class="api-desc">Список записей реестра</span>
+                </div>
+                <div class="api-card-body">
+                    <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
+                        Возвращает массив <code>[{id,label,user_id,preview}]</code>. Поля <code>token</code> в ответе нет.
+                    </p>
+                    <pre class="api-code-block"><code>[{ "id": "vkt_...", "label": "Основной", "user_id": "123456789", "preview": "vk1.ab…mnop" }]</code></pre>
+                </div>
+            </div>
+
+            <div class="api-card">
+                <div class="api-card-header">
+                    <span class="api-method post">POST</span>
+                    <span class="api-path">/api/vk-tokens</span>
+                    <span class="api-desc">Добавление токена в реестр</span>
+                </div>
+                <div class="api-card-body">
+                    <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
+                        <code>label</code> обязателен (до 64 символов), <code>token</code> обязателен. <code>user_id</code> необязателен: только цифры, до 20 символов. Пара <code>(token, user_id)</code> уникальна; дубликат возвращает <code>409</code>.
+                    </p>
+                    <pre class="api-code-block"><code>{ "label": "Основной", "token": "vk1.a...", "user_id": "123456789" }</code></pre>
+                </div>
+            </div>
+
+            <div class="api-card">
+                <div class="api-card-header">
+                    <span class="api-method put">PUT</span>
+                    <span class="api-path">/api/vk-tokens/{id}</span>
+                    <span class="api-desc">Редактирование записи</span>
+                </div>
+                <div class="api-card-body">
+                    <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
+                        Частичное обновление: отсутствующий <code>label</code> не меняется; отсутствующий <code>token</code> оставляет секрет; новый <code>token</code> без <code>user_id</code> очищает владельца. <code>user_id: ""</code> очищает user id.
+                    </p>
+                    <pre class="api-code-block"><code>{ "label": "Резервный", "token": "vk1.b...", "user_id": "123456789" }</code></pre>
+                </div>
+            </div>
+
+            <div class="api-card">
+                <div class="api-card-header">
+                    <span class="api-method delete">DELETE</span>
+                    <span class="api-path">/api/vk-tokens/{id}</span>
+                    <span class="api-desc">Удаление записи и снятие ссылок</span>
+                </div>
+                <div class="api-card-body">
+                    <p style="font-size: 12px; color: var(--text-muted);">
+                        Удаляет запись реестра и очищает <code>token_id</code> у клиентов и групп. Затронутые клиенты падают на следующий уровень: клиент — на токен группы, группа — на отсутствие токена.
+                    </p>
+                </div>
+            </div>
+        </div>
+
+        <!-- TAB 4: Subscriptions -->
         <div id="apiPaneSubs" style="display: none; flex-direction: column; gap: 12px; margin-bottom: 20px;">
             <div style="background: color-mix(in srgb, var(--primary) 8%, transparent); border: 1px solid color-mix(in srgb, var(--primary) 20%, transparent); border-radius: 10px; padding: 10px 14px; font-size: 12px; color: var(--text-muted); line-height: 1.5;">
                 <strong style="color: #60a5fa;">Изоляция доступа:</strong> эндпоинты подписок и управления группами открываются напрямую от корня со своим персональным секретным UUID (без префикса главной админки). Это предотвращает утечку пути главной панели администратора.
@@ -384,7 +439,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted);">
-                        Публичная веб-страница подписки клиента (без необходимости авторизации). Содержит живой векторный QR-код, прямую ссылку <code>csqtt://connect?...</code>, кнопку «Подключить в приложении reCSQTT» (с нативным уведомлением в приложении), контрастную кнопку копирования и инструкции. Если у группы клиента нет собственного VK-токена, страница отвечает <code>409</code>: общий токен в публичную подписку не попадает.
+                        Публичная веб-страница подписки клиента (без необходимости авторизации). Содержит живой векторный QR-код, прямую ссылку <code>csqtt://connect?...</code>, кнопку «Подключить в приложении reCSQTT» (с нативным уведомлением в приложении), контрастную кнопку копирования и инструкции. Использует токен клиента, иначе токен его группы. Если эффективного токена нет, страница отвечает <code>409</code>; скрытого общего fallback нет.
                     </p>
                 </div>
             </div>
@@ -397,7 +452,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Чистый эндпоинт для автоматического обновления конфигурации клиентом или ботом (также доступны алиасы <code>/{sub_uuid}/sub.json</code> и <code>/api/sub/{sub_uuid}</code>). Без собственного VK-токена группы отвечает <code>409</code> с <code>{"ok":false,"error":"..."}</code>; общий токен здесь не раскрывается:
+                        Чистый эндпоинт для автоматического обновления конфигурации клиентом или ботом (также доступны алиасы <code>/{sub_uuid}/sub.json</code> и <code>/api/sub/{sub_uuid}</code>). Без эффективного VK-токена (клиентского или группового) отвечает <code>409</code> с <code>{"ok":false,"error":"..."}</code>:
                     </p>
                     <pre class="api-code-block"><code>{
   "v": 2,
@@ -614,7 +669,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted);">
-                        Получение и сохранение настроек: DNS, MTU, stealth-домены маскировки, интервал автоперезапуска, лимиты.
+                        Получение и сохранение настроек: DNS, MTU, stealth-домены маскировки, интервал автоперезапуска, лимиты. VK-токен здесь больше не задаётся: непустые <code>vk_token</code>/<code>vk_token_user_id</code> отклоняются <code>400</code> с подсказкой использовать реестр, а <code>GET</code> отдаёт пустые строки.
                     </p>
                 </div>
             </div>
@@ -650,7 +705,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted);">
-                        <code>GET /api/export</code> выгружает полный JSON базы. <code>POST /api/import</code> производит умное слияние: клиенты и настройки добавляются к существующим без перезаписи и потери трафика.
+                        <code>GET /api/export</code> выгружает JSON базы в формате <code>version: 3</code>: реестр <code>vk_tokens</code> с полным секретом (только для авторизованного API) и <code>token_id</code> у клиентов и групп. <code>POST /api/import</code> принимает v2 и v3 и производит умное слияние без потери трафика: v2-токены мигрируют в реестр, а <code>import_settings</code> реестр не трогает.
                     </p>
                 </div>
             </div>

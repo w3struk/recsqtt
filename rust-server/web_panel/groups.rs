@@ -1,3 +1,4 @@
+use crate::model;
 use crate::model::ClientGroup;
 use crate::model::is_expired;
 use crate::model::now;
@@ -29,7 +30,6 @@ pub(crate) async fn group_clients_get(
     }
     let host = resolve_client_host(&headers, &state).await;
     let current = now();
-    let (effective_vk_token, effective_vk_user_id) = effective_vk_credentials(&id, &db);
     let list: Vec<ClientInfo> = db
         .passwords
         .iter()
@@ -42,6 +42,9 @@ pub(crate) async fn group_clients_get(
             };
             let (active_sessions, live) = live_presence(&state.app.sessions, password);
             let (last_online, _) = protocol::presence_view(entry.last_online, live, current);
+            // Resolve per entry: a client override must win even when other
+            // members of the same group use the group token.
+            let (effective_vk_token, effective_vk_user_id) = resolved_credentials(entry, &db);
             let (link, link_error) = match make_entry_link(
                 &host,
                 client_peer_port,
@@ -52,6 +55,8 @@ pub(crate) async fn group_clients_get(
                 Ok(link) => (link, String::new()),
                 Err(message) => (String::new(), message.to_owned()),
             };
+            let (token_id, token_label, token_preview, token_source, has_group_vk_token) =
+                client_token_view(entry, &db);
             ClientInfo {
                 password: password.clone(),
                 down: entry.down_bytes,
@@ -75,7 +80,11 @@ pub(crate) async fn group_clients_get(
                 routing_rule_id: entry.routing_rule_id.clone(),
                 link,
                 link_error,
-                has_group_vk_token: group_vk_credentials(&id, &db).is_some(),
+                has_group_vk_token,
+                token_id,
+                token_label,
+                token_preview,
+                token_source,
                 sub_uuid: entry.sub_uuid.clone(),
                 workers: entry.workers,
             }
@@ -93,10 +102,61 @@ pub(crate) struct GroupInfo {
     #[serde(default)]
     pub(crate) has_group_vk_token: bool,
     pub(crate) vk_token_preview: String,
+    pub(crate) token_id: String,
+    pub(crate) token_label: String,
+    pub(crate) token_preview: String,
+    pub(crate) token_source: String,
     pub(crate) member_count: usize,
     pub(crate) up: i64,
     pub(crate) down: i64,
     pub(crate) active_sessions: usize,
+}
+
+/// Group-level token fields: the group always resolves from its own `token_id`
+/// (there is no higher level for a group). Returns id, label, preview, source
+/// and the paired owner id.
+fn group_token_fields(
+    group: &ClientGroup,
+    db: &model::Database,
+) -> (String, String, String, String, String) {
+    match group
+        .token_id
+        .as_deref()
+        .and_then(|token_id| db.vk_tokens.get(token_id))
+    {
+        Some(token) => (
+            token.id.clone(),
+            token.label.clone(),
+            mask_vk_token(&token.token),
+            "group".to_owned(),
+            token.user_id.clone().unwrap_or_default(),
+        ),
+        None => (
+            String::new(),
+            String::new(),
+            String::new(),
+            "none".to_owned(),
+            String::new(),
+        ),
+    }
+}
+
+fn group_public_json(db: &model::Database, id: &str) -> serde_json::Value {
+    let group = db.groups.get(id).expect("group exists");
+    let (token_id, token_label, token_preview, token_source, vk_token_user_id) =
+        group_token_fields(group, db);
+    serde_json::json!({
+        "id": group.id.clone(),
+        "name": group.name.clone(),
+        "routing_rule_id": group.routing_rule_id.clone(),
+        "has_group_vk_token": !token_id.is_empty(),
+        "vk_token_preview": token_preview.clone(),
+        "vk_token_user_id": vk_token_user_id,
+        "token_id": token_id,
+        "token_label": token_label,
+        "token_preview": token_preview,
+        "token_source": token_source,
+    })
 }
 
 pub(crate) async fn groups_get(State(state): State<WebState>) -> Response {
@@ -115,16 +175,19 @@ pub(crate) async fn groups_get(State(state): State<WebState>) -> Response {
                 active_sessions += count_active_sessions(&state.app.sessions, _pass);
             }
         }
-        let group_token = group_vk_credentials(&group.id, &db);
+        let (token_id, token_label, token_preview, token_source, vk_token_user_id) =
+            group_token_fields(group, &db);
         list.push(GroupInfo {
             id: group.id.clone(),
             name: group.name.clone(),
             routing_rule_id: group.routing_rule_id.clone(),
-            vk_token_user_id: group.vk_token_user_id.clone().unwrap_or_default(),
-            has_group_vk_token: group_token.is_some(),
-            vk_token_preview: group_token
-                .map(|(token, _)| mask_vk_token(token))
-                .unwrap_or_default(),
+            vk_token_user_id,
+            has_group_vk_token: !token_id.is_empty(),
+            vk_token_preview: token_preview.clone(),
+            token_id,
+            token_label,
+            token_preview,
+            token_source,
             member_count,
             up,
             down,
@@ -137,70 +200,84 @@ pub(crate) async fn groups_get(State(state): State<WebState>) -> Response {
 #[derive(Deserialize)]
 pub(crate) struct CreateGroupRequest {
     pub(crate) name: String,
+    /// Tri-state registry reference: absent falls back to the legacy alias,
+    /// `null`/`""` clears, an id assigns.
+    #[serde(default, deserialize_with = "deserialize_tri_state_string")]
+    pub(crate) vk_token_id: Option<Option<String>>,
     #[serde(default)]
     pub(crate) vk_token: Option<String>,
     #[serde(default)]
     pub(crate) vk_token_user_id: Option<String>,
 }
 
+/// Legacy `vk_token` alias on one release: a non-empty token finds-or-creates a
+/// registry entry and returns the change; an empty one clears the assignment;
+/// an absent field is no change. Existing entries are never rotated or deleted,
+/// so a shared registry record keeps serving other groups.
+fn legacy_group_token_change(
+    db: &mut model::Database,
+    token: Option<&str>,
+    user_id: Option<&str>,
+    label: &str,
+) -> Result<Option<Option<String>>, &'static str> {
+    let Some(raw) = token else {
+        return Ok(None);
+    };
+    let token = normalize_vk_access_token(raw)?;
+    if token.is_empty() {
+        return Ok(Some(None));
+    }
+    let user_id = match user_id {
+        Some(raw) => normalize_vk_user_id(raw)?,
+        None => None,
+    };
+    Ok(Some(Some(find_or_create_vk_token(
+        db,
+        &token,
+        user_id.as_deref(),
+        label,
+    ))))
+}
+
 pub(crate) async fn groups_create(
     State(state): State<WebState>,
     Json(request): Json<CreateGroupRequest>,
 ) -> Response {
-    let name = request.name.trim();
+    let name = request.name.trim().to_owned();
     if name.is_empty() || name.len() > 64 {
         return (StatusCode::BAD_REQUEST, "invalid group name").into_response();
     }
-    // An explicit empty token on create is the same as no token: there is
-    // nothing to clear yet. The user id is only meaningful as a pair.
-    let vk_token = match request.vk_token.as_deref() {
-        Some(raw) => match normalize_vk_access_token(raw) {
-            Ok(token) if !token.is_empty() => Some(token),
-            Ok(_) => None,
+    let id = format!("grp_{}", random_token(8));
+    let (revision, response) = {
+        let mut db = state.app.db.write().await;
+        let explicit = match normalize_token_reference(request.vk_token_id.clone(), &db) {
+            Ok(requested) => requested,
             Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
-        },
-        None => None,
-    };
-    let vk_token_user_id = if vk_token.is_some() {
-        match request.vk_token_user_id.as_deref() {
-            Some(raw) => match normalize_vk_user_id(raw) {
-                Ok(user_id) => user_id,
+        };
+        let token_id = match explicit {
+            Some(requested) => requested,
+            None => match legacy_group_token_change(
+                &mut db,
+                request.vk_token.as_deref(),
+                request.vk_token_user_id.as_deref(),
+                &name,
+            ) {
+                Ok(change) => change.flatten(),
                 Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
             },
-            None => None,
-        }
-    } else {
-        None
-    };
-    let has_group_vk_token = vk_token.is_some();
-    let id = format!("grp_{}", random_token(8));
-    let group = ClientGroup {
-        id: id.clone(),
-        name: name.to_string(),
-        routing_rule_id: String::new(),
-        workers: None,
-        vk_token,
-        vk_token_user_id,
-    };
-    // The token is write-only: never echo it back, not even to the panel that
-    // just saved it. Only a masked preview leaves the server.
-    let vk_token_preview = group
-        .vk_token
-        .as_deref()
-        .map(mask_vk_token)
-        .unwrap_or_default();
-    let response = serde_json::json!({
-        "id": group.id,
-        "name": group.name,
-        "routing_rule_id": group.routing_rule_id,
-        "has_group_vk_token": has_group_vk_token,
-        "vk_token_preview": vk_token_preview,
-        "vk_token_user_id": group.vk_token_user_id.clone().unwrap_or_default(),
-    });
-    let revision = {
-        let mut db = state.app.db.write().await;
-        db.groups.insert(id, group);
-        state.app.db_persistence.submit(db.clone())
+        };
+        db.groups.insert(
+            id.clone(),
+            ClientGroup {
+                id: id.clone(),
+                name,
+                routing_rule_id: String::new(),
+                workers: None,
+                token_id,
+            },
+        );
+        let response = group_public_json(&db, &id);
+        (state.app.db_persistence.submit(db.clone()), response)
     };
     if let Err(response) = wait_for_persistence(&state, revision).await {
         return response;
@@ -212,6 +289,8 @@ pub(crate) async fn groups_create(
 pub(crate) struct UpdateGroupRequest {
     pub(crate) name: Option<String>,
     pub(crate) routing_rule_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_tri_state_string")]
+    pub(crate) vk_token_id: Option<Option<String>>,
     #[serde(default)]
     pub(crate) vk_token: Option<String>,
     #[serde(default)]
@@ -223,20 +302,12 @@ pub(crate) async fn groups_update(
     Path(id): Path<String>,
     Json(request): Json<UpdateGroupRequest>,
 ) -> Response {
-    let requested_vk_token = match request.vk_token.as_deref() {
-        Some(raw) => match normalize_vk_access_token(raw) {
-            Ok(token) => Some(token),
-            Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
-        },
-        None => None,
-    };
-    let requested_vk_token_user_id = match request.vk_token_user_id.as_deref() {
-        Some(raw) => match normalize_vk_user_id(raw) {
-            Ok(user_id) => Some(user_id),
-            Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
-        },
-        None => None,
-    };
+    if let Some(name) = request.name.as_deref() {
+        let name = name.trim();
+        if name.is_empty() || name.len() > 64 {
+            return (StatusCode::BAD_REQUEST, "invalid group name").into_response();
+        }
+    }
     let (revision, affected) = {
         let mut db = state.app.db.write().await;
         // Снимок «до» строится по ПРЕЖНЕМУ значению привязки: после мутации
@@ -259,8 +330,34 @@ pub(crate) async fn groups_update(
         } else {
             Vec::new()
         };
+        let label = request
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .or_else(|| db.groups.get(&id).map(|group| group.name.clone()))
+            .unwrap_or_else(|| "VK-токен группы".to_owned());
+        let explicit = match normalize_token_reference(request.vk_token_id.clone(), &db) {
+            Ok(requested) => requested,
+            Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+        };
+        let next_token_id = match explicit {
+            Some(requested) => Some(requested),
+            None => match legacy_group_token_change(
+                &mut db,
+                request.vk_token.as_deref(),
+                request.vk_token_user_id.as_deref(),
+                &label,
+            ) {
+                Ok(change) => change,
+                Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+            },
+        };
 
         {
+            // Группа уже проверена выше под тем же write-lock; ветка страхует
+            // будущие правки, которые могут удалить её между проверками.
             let Some(group) = db.groups.get_mut(&id) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
@@ -274,23 +371,8 @@ pub(crate) async fn groups_update(
             if let Some(r_id) = request.routing_rule_id {
                 group.routing_rule_id = r_id;
             }
-            match requested_vk_token {
-                // An explicit empty token clears both halves of the pair: a
-                // user id without a token would silently fall back to the
-                // global owner.
-                Some(token) if token.is_empty() => {
-                    group.vk_token = None;
-                    group.vk_token_user_id = None;
-                }
-                Some(token) => {
-                    group.vk_token = Some(token);
-                    group.vk_token_user_id = requested_vk_token_user_id.flatten();
-                }
-                None => {
-                    if let Some(user_id) = requested_vk_token_user_id {
-                        group.vk_token_user_id = user_id;
-                    }
-                }
+            if let Some(next) = next_token_id {
+                group.token_id = next;
             }
         }
         // Union «до» и «после»: участники группы попадают в оба набора (их

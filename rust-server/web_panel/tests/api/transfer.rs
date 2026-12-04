@@ -1,40 +1,183 @@
 use super::*;
 
+fn registry_entry(id: &str, token: &str, user_id: Option<&str>) -> model::VkToken {
+    model::VkToken {
+        id: id.to_owned(),
+        label: id.to_owned(),
+        user_id: user_id.map(str::to_owned),
+        token: token.to_owned(),
+    }
+}
+
 #[tokio::test]
-async fn export_and_import_preserve_vk_user_ids() {
-    let mut db = Database {
-        vk_access_token: "vk1.global".to_owned(),
-        vk_access_token_user_id: "100200".to_owned(),
-        ..Database::default()
-    };
+async fn export_and_import_preserve_the_vk_registry() {
+    let mut db = Database::default();
+    db.vk_tokens.insert(
+        "vkt_group".to_owned(),
+        registry_entry("vkt_group", "vk1.group", Some("300400")),
+    );
     db.groups.insert(
         "g1".to_owned(),
         model::ClientGroup {
             id: "g1".to_owned(),
             name: "Group".to_owned(),
-            vk_token: Some("vk1.group".to_owned()),
-            vk_token_user_id: Some("300400".to_owned()),
+            token_id: Some("vkt_group".to_owned()),
+            ..Default::default()
+        },
+    );
+    db.passwords.insert(
+        "client-password1".to_owned(),
+        PasswordEntry {
+            name: "Client".to_owned(),
+            group_id: "g1".to_owned(),
+            token_id: Some("vkt_group".to_owned()),
             ..Default::default()
         },
     );
     let source = Fixture::new(db).await;
-    let export = source.export().await;
+    let export_body = source.export().await;
+    let export: Value = serde_json::from_slice(&export_body).unwrap();
+    assert_eq!(export["version"], 3);
+    assert_eq!(
+        export["vk_tokens"]["vkt_group"]["token"], "vk1.group",
+        "the export carries the full secret (auth-gated)"
+    );
+    assert_eq!(export["groups"]["g1"]["token_id"], "vkt_group");
+    assert_eq!(export["clients"][0]["token_id"], "vkt_group");
 
     let target = Fixture::new(Database::default()).await;
-    let response = target.request("POST", "/api/import", export).await;
+    let response = target.request("POST", "/api/import", export_body).await;
     assert_eq!(response.status(), StatusCode::OK);
     {
         let db = target.app.db.read().await;
-        assert_eq!(db.vk_access_token, "vk1.global");
-        assert_eq!(db.vk_access_token_user_id, "100200");
-        assert_eq!(db.groups["g1"].vk_token_user_id.as_deref(), Some("300400"));
+        assert_eq!(db.vk_tokens["vkt_group"].token, "vk1.group");
+        assert_eq!(db.vk_tokens["vkt_group"].user_id.as_deref(), Some("300400"));
+        assert_eq!(db.groups["g1"].token_id.as_deref(), Some("vkt_group"));
+        assert_eq!(
+            db.passwords["client-password1"].token_id.as_deref(),
+            Some("vkt_group")
+        );
     }
     let persisted = model::load_database(&target.app.config_dir).unwrap();
-    assert_eq!(persisted.vk_access_token_user_id, "100200");
+    assert_eq!(persisted.vk_tokens["vkt_group"].token, "vk1.group");
     assert_eq!(
-        persisted.groups["g1"].vk_token_user_id.as_deref(),
-        Some("300400")
+        persisted.groups["g1"].token_id.as_deref(),
+        Some("vkt_group")
     );
+}
+
+#[tokio::test]
+async fn import_v2_seeds_legacy_tokens_even_without_settings() {
+    let v2 = json!({
+        "exported_at": 1,
+        "version": 2,
+        "vk_access_token": "vk1.global",
+        "vk_access_token_user_id": "100",
+        "groups": {
+            "g1": {"id": "g1", "name": "Own", "vk_token": "vk1.group", "vk_token_user_id": "200"},
+            "g2": {"id": "g2", "name": "Empty"},
+        },
+        "clients": [
+            {"password": "rootpass", "name": "Root", "expires_at": 0,
+             "down_bytes": 0, "up_bytes": 0, "group_id": ""},
+            {"password": "grouppass", "name": "Member", "expires_at": 0,
+             "down_bytes": 0, "up_bytes": 0, "group_id": "g1"},
+        ],
+    });
+    let body = serde_json::to_vec(&json!({
+        "import_clients": true,
+        "import_settings": false,
+        "config": v2,
+    }))
+    .unwrap();
+    let target = Fixture::new(Database::default()).await;
+    let response = target.request("POST", "/api/import", body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let db = target.app.db.read().await;
+    assert_eq!(db.vk_tokens.len(), 2, "{:?}", db.vk_tokens);
+    let global = db
+        .vk_tokens
+        .values()
+        .find(|token| token.token == "vk1.global")
+        .expect("global seeded");
+    let group = db
+        .vk_tokens
+        .values()
+        .find(|token| token.token == "vk1.group")
+        .expect("group seeded");
+    assert_eq!(db.groups["g1"].token_id.as_deref(), Some(group.id.as_str()));
+    assert_eq!(
+        db.groups["g2"].token_id.as_deref(),
+        Some(global.id.as_str()),
+        "a group without a legacy token inherits the global entry"
+    );
+    assert_eq!(
+        db.passwords["rootpass"].token_id.as_deref(),
+        Some(global.id.as_str())
+    );
+    assert_eq!(
+        db.passwords["grouppass"].token_id, None,
+        "a client in a token-bearing group inherits through it"
+    );
+}
+
+#[tokio::test]
+async fn import_v3_merges_by_pair_remaps_ids_and_warns_on_dangling_refs() {
+    let mut local = Database::default();
+    // Same exported id, different credential -> must be remapped to a fresh id.
+    local.vk_tokens.insert(
+        "vkt_shared".to_owned(),
+        registry_entry("vkt_shared", "vk1.local", Some("1")),
+    );
+    let target = Fixture::new(local).await;
+
+    let v3 = json!({
+        "exported_at": 1,
+        "version": 3,
+        "vk_tokens": {
+            "vkt_shared": {"id": "vkt_shared", "label": "Remote", "user_id": "2", "token": "vk1.remote"},
+            "vkt_dup": {"id": "vkt_dup", "label": "Dup", "user_id": "1", "token": "vk1.local"},
+        },
+        "groups": {
+            "g1": {"id": "g1", "name": "G", "token_id": "vkt_shared"},
+            "g2": {"id": "g2", "name": "G2", "token_id": "vkt_missing"},
+        },
+        "clients": [
+            {"password": "c1", "name": "C1", "expires_at": 0,
+             "down_bytes": 0, "up_bytes": 0, "group_id": "g1", "token_id": "vkt_dup"},
+            {"password": "c2", "name": "C2", "expires_at": 0,
+             "down_bytes": 0, "up_bytes": 0, "token_id": "vkt_missing"},
+        ],
+    });
+    let body = serde_json::to_vec(&json!({"config": v3})).unwrap();
+    let response = target.request("POST", "/api/import", body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let answer: Value = serde_json::from_slice(&body).unwrap();
+    let warnings = answer["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings
+            .iter()
+            .all(|warning| warning.as_str().unwrap().contains("vkt_missing"))
+    );
+
+    let db = target.app.db.read().await;
+    // Local pair (vk1.local, "1") is reused; the colliding id gets a fresh one.
+    assert_eq!(db.vk_tokens.len(), 2, "{:?}", db.vk_tokens);
+    assert!(db.vk_tokens.contains_key("vkt_shared"));
+    let remote_id = db.groups["g1"].token_id.as_deref().expect("remapped group");
+    assert_ne!(remote_id, "vkt_shared");
+    assert_eq!(db.vk_tokens[remote_id].token, "vk1.remote");
+    assert_eq!(db.vk_tokens[remote_id].user_id.as_deref(), Some("2"));
+    assert_eq!(db.groups["g2"].token_id, None);
+    assert_eq!(
+        db.passwords["c1"].token_id.as_deref(),
+        Some("vkt_shared"),
+        "the remapped pair reuses the local id"
+    );
+    assert_eq!(db.passwords["c2"].token_id, None);
 }
 
 fn large_rule() -> RoutingRule {
@@ -221,7 +364,7 @@ fn owner_password_entry() -> PasswordEntry {
 }
 
 #[tokio::test]
-async fn export_v2_has_owner_in_clients_and_no_main_password() {
+async fn export_v3_has_owner_in_clients_and_no_main_password() {
     const OWNER: &str = "OwnerMainPass123";
     let mut db = Database::default();
     db.passwords
@@ -229,10 +372,14 @@ async fn export_v2_has_owner_in_clients_and_no_main_password() {
     let fixture = Fixture::new(db).await;
 
     let export: Value = serde_json::from_slice(&fixture.export().await).unwrap();
-    assert_eq!(export["version"], 2);
+    assert_eq!(export["version"], 3);
     assert!(
         export.get("main_password").is_none(),
-        "v2 export must not carry a separate owner password"
+        "the export must not carry a separate owner password"
+    );
+    assert!(
+        export.get("vk_access_token").is_none(),
+        "v3 export carries the registry instead of the install-wide token"
     );
     let clients = export["clients"].as_array().unwrap();
     assert_eq!(clients.len(), 1);

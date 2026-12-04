@@ -18,6 +18,30 @@ use serde::Serialize;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+/// Effective token fields for a client card: id, label, masked secret and
+/// source. `has_group_vk_token` stays a derived `resolve(...).is_some()`.
+pub(crate) fn client_token_view(
+    entry: &PasswordEntry,
+    db: &model::Database,
+) -> (String, String, String, String, bool) {
+    match resolve(entry, db) {
+        Some((token, source)) => (
+            token.id.clone(),
+            token.label.clone(),
+            mask_vk_token(&token.token),
+            source.as_str().to_owned(),
+            true,
+        ),
+        None => (
+            String::new(),
+            String::new(),
+            String::new(),
+            "none".to_owned(),
+            false,
+        ),
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct CreateClientRequest {
     pub(crate) name: String,
@@ -32,6 +56,10 @@ pub(crate) struct CreateClientRequest {
     pub(crate) local_port: Option<u16>,
     #[serde(default)]
     pub(crate) group_id: Option<String>,
+    /// Tri-state per-client token override: absent keeps the current value,
+    /// `null`/`""` clears it, an id assigns a registry entry.
+    #[serde(default, deserialize_with = "deserialize_tri_state_string")]
+    pub(crate) vk_token_id: Option<Option<String>>,
 }
 
 #[derive(Deserialize)]
@@ -63,10 +91,21 @@ pub(crate) struct ClientInfo {
     pub(crate) link: String,
     #[serde(default)]
     pub(crate) link_error: String,
-    /// Whether the client's group has its own VK token; public subscription
-    /// pages are group-token-only, so this gates the copy affordance.
+    /// Whether any effective token resolves (client override or group); this is
+    /// the old panel's copy-affordance flag.
     #[serde(default)]
     pub(crate) has_group_vk_token: bool,
+    /// Effective token id (`client` or `group`), empty when none.
+    #[serde(default)]
+    pub(crate) token_id: String,
+    #[serde(default)]
+    pub(crate) token_label: String,
+    /// Masked effective token; the secret itself never leaves the server.
+    #[serde(default)]
+    pub(crate) token_preview: String,
+    /// `client`, `group` or `none`.
+    #[serde(default)]
+    pub(crate) token_source: String,
     #[serde(default)]
     pub(crate) sub_uuid: String,
     #[serde(default)]
@@ -127,8 +166,7 @@ pub(crate) async fn clients_get(
             } else {
                 entry.dtls_port
             };
-            let (effective_token, effective_user_id) =
-                effective_vk_credentials(&entry.group_id, &db);
+            let (effective_token, effective_user_id) = resolved_credentials(entry, &db);
             let (link, link_error) = match make_entry_link(
                 &host,
                 client_peer_port,
@@ -141,6 +179,8 @@ pub(crate) async fn clients_get(
             };
             let (active_sessions, live) = live_presence(&state.app.sessions, password);
             let (last_online, _) = protocol::presence_view(entry.last_online, live, current);
+            let (token_id, token_label, token_preview, token_source, has_group_vk_token) =
+                client_token_view(entry, &db);
             ClientInfo {
                 password: password.clone(),
                 down: entry.down_bytes,
@@ -160,7 +200,11 @@ pub(crate) async fn clients_get(
                 routing_rule_id: entry.routing_rule_id.clone(),
                 link,
                 link_error,
-                has_group_vk_token: group_vk_credentials(&entry.group_id, &db).is_some(),
+                has_group_vk_token,
+                token_id,
+                token_label,
+                token_preview,
+                token_source,
                 sub_uuid: entry.sub_uuid.clone(),
                 workers: entry.workers,
             }
@@ -213,10 +257,21 @@ pub(crate) async fn clients_create(
 
     let host = resolve_client_host(&headers, &state).await;
 
-    let (password, expires, revision, link, sub_uuid) = {
+    let (password, expires, revision, link, sub_uuid, token_id) = {
         let mut db = state.app.db.write().await;
+        // An explicit per-client assignment wins over the group; an omitted
+        // field on create is simply "no override".
+        let token_id = match normalize_token_reference(request.vk_token_id.clone(), &db) {
+            Ok(requested) => requested.unwrap_or(None),
+            Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+        };
+        let probe = PasswordEntry {
+            group_id: group_id.clone(),
+            token_id: token_id.clone(),
+            ..PasswordEntry::default()
+        };
         let (effective_token, effective_user_id) = {
-            let (token, user_id) = effective_vk_credentials(&group_id, &db);
+            let (token, user_id) = resolved_credentials(&probe, &db);
             (token.to_owned(), user_id.to_owned())
         };
         if effective_token.is_empty() {
@@ -303,10 +358,11 @@ pub(crate) async fn clients_create(
                 routing_rule_id: String::new(),
                 sub_uuid: sub_uuid.clone(),
                 workers: validated_workers,
+                token_id: token_id.clone(),
             },
         );
         let revision = state.app.db_persistence.submit(db.clone());
-        (password, expires, revision, link, sub_uuid)
+        (password, expires, revision, link, sub_uuid, token_id)
     };
     if let Err(response) = wait_for_persistence(&state, revision).await {
         return response;
@@ -323,6 +379,7 @@ pub(crate) async fn clients_create(
         "reload_error": reload_error,
         "link": link,
         "sub_uuid": sub_uuid,
+        "vk_token_id": token_id,
     }))
     .into_response()
 }
@@ -353,12 +410,11 @@ pub(crate) async fn client_update(
             None => return StatusCode::NOT_FOUND.into_response(),
         };
         let target_group_id = request.group_id.as_deref().unwrap_or(&current_group_id);
-        // The link is rebuilt against the token the target group resolves to.
-        // A missing token is not a reason to drop the edit: metadata is saved
-        // and the response carries the reason the link is empty.
-        let (effective_token, effective_user_id) = {
-            let (token, user_id) = effective_vk_credentials(target_group_id, &db);
-            (token.to_owned(), user_id.to_owned())
+        // Validate an explicit reference before touching anything. `None`
+        // keeps the existing assignment; `Some(None)` clears it.
+        let requested_token_id = match normalize_token_reference(request.vk_token_id.clone(), &db) {
+            Ok(requested) => requested,
+            Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
         };
         let scope_names =
             model::existing_client_names_in_scope(&db, target_group_id, Some(&password));
@@ -407,21 +463,31 @@ pub(crate) async fn client_update(
         if let Some(ref g_id) = request.group_id {
             entry.group_id = g_id.clone();
         }
+        if let Some(token_id) = requested_token_id {
+            entry.token_id = token_id;
+        }
         entry.workers = validated_workers;
         let affected = if rule_binding_changed {
             vec![password.clone()]
         } else {
             Vec::new()
         };
-        let (link, link_error) = match make_client_link(
-            &host,
-            peer_port,
-            &password,
-            &effective_token,
-            &effective_user_id,
-        ) {
-            Ok(link) => (link, String::new()),
-            Err(message) => (String::new(), message.to_owned()),
+        // The link is rebuilt against the client's effective token after the
+        // edit. A missing token is not a reason to drop the edit: metadata is
+        // saved and the response carries the reason the link is empty.
+        let (link, link_error) = {
+            let entry = db.passwords.get(&password).expect("updated client");
+            let (effective_token, effective_user_id) = resolved_credentials(entry, &db);
+            match make_client_link(
+                &host,
+                peer_port,
+                &password,
+                effective_token,
+                effective_user_id,
+            ) {
+                Ok(link) => (link, String::new()),
+                Err(message) => (String::new(), message.to_owned()),
+            }
         };
         (
             state.app.db_persistence.submit(db.clone()),
@@ -442,6 +508,7 @@ pub(crate) async fn client_update(
         "link_error": link_error,
     }))
     .into_response();
+    // Keep the old body shape; the assignment itself is visible in GET.
     if let Err(message) = refresh_credentials_report(&state).await {
         let warning = format!("saved but reload failed: {message}");
         if let Ok(value) = axum::http::HeaderValue::try_from(warning) {
@@ -531,7 +598,7 @@ pub(crate) async fn client_get(
         } else {
             entry.dtls_port
         };
-        let (effective_token, effective_user_id) = effective_vk_credentials(&entry.group_id, &db);
+        let (effective_token, effective_user_id) = resolved_credentials(entry, &db);
         let (link, link_error) = match make_entry_link(
             &host,
             client_peer_port,
@@ -542,6 +609,8 @@ pub(crate) async fn client_get(
             Ok(link) => (link, String::new()),
             Err(message) => (String::new(), message.to_owned()),
         };
+        let (token_id, token_label, token_preview, token_source, has_group_vk_token) =
+            client_token_view(entry, &db);
         let info = ClientInfo {
             password: password.clone(),
             down: entry.down_bytes,
@@ -565,7 +634,11 @@ pub(crate) async fn client_get(
             routing_rule_id: entry.routing_rule_id.clone(),
             link,
             link_error,
-            has_group_vk_token: group_vk_credentials(&entry.group_id, &db).is_some(),
+            has_group_vk_token,
+            token_id,
+            token_label,
+            token_preview,
+            token_source,
             sub_uuid: entry.sub_uuid.clone(),
             workers: entry.workers,
         };

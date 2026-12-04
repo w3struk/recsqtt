@@ -16,6 +16,13 @@
             <label for="new_workers">Число потоков (0 = Клиентские настройки, 3-100 Ручной лимит)</label>
             <input type="number" id="new_workers" min="0" max="100" value="0" placeholder="0 (Клиентские)">
         </div>
+        <div class="input-group">
+            <label for="newClientTokenSelect">VK-токен</label>
+            <select id="newClientTokenSelect" onchange="updateNewClientTokenHint()">
+                <option value="">наследовать от группы</option>
+            </select>
+            <div class="field-hint" id="newClientTokenHint">Клиент использует выбранный токен, иначе токен группы.</div>
+        </div>
 
         <div class="dlg-actions">
             <button class="btn btn-ghost" onclick="document.getElementById('newDlg').close()">Отмена</button>
@@ -38,9 +45,17 @@
 
         <div class="input-group">
             <label for="edit_group">Группа</label>
-            <select id="edit_group">
+            <select id="edit_group" onchange="updateEditClientTokenHint()">
                 <option value="">Без группы</option>
             </select>
+        </div>
+
+        <div class="input-group">
+            <label for="editClientTokenSelect">VK-токен</label>
+            <select id="editClientTokenSelect" onchange="updateEditClientTokenHint()">
+                <option value="">наследовать от группы</option>
+            </select>
+            <div class="field-hint" id="editClientTokenHint"></div>
         </div>
 
         <div class="input-group">

@@ -9,38 +9,26 @@
             if (c) openEditClientDlg(c);
         }
 
-        function openNewGroupDlg() {
+        async function openNewGroupDlg() {
             document.getElementById('groupNameInput').value = 'Группа' + Math.floor(100 + Math.random() * 900);
-            const tokenInput = document.getElementById('newGroupVkToken');
-            if (tokenInput) tokenInput.value = '';
-            const userIdInput = document.getElementById('newGroupVkUserId');
-            if (userIdInput) userIdInput.value = '';
+            await ensureVkTokensLoaded(true);
+            const tokenSelect = document.getElementById('newGroupTokenSelect');
+            if (tokenSelect) {
+                tokenSelect.innerHTML = vkTokenOptionsHtml('', 'без токена');
+            }
             document.getElementById('newGroupDlg').showModal();
         }
 
         async function createGroup() {
             const name = document.getElementById('groupNameInput').value.trim();
             if (!name) { showToast("Укажите имя группы", "error"); return; }
-            const vkToken = (document.getElementById('newGroupVkToken')?.value || '').trim();
-            const vkUserId = (document.getElementById('newGroupVkUserId')?.value || '').trim();
-            if (vkToken && (/\s/.test(vkToken) || vkToken.length > 4096)) {
-                showToast("VK токен не должен содержать пробелы и должен быть короче 4097 символов", "error");
-                return;
-            }
-            if (vkUserId && !/^[0-9]{1,20}$/.test(vkUserId)) {
-                showToast("VK user id: только цифры, до 20 символов", "error");
-                return;
-            }
-            if (vkUserId && !vkToken) {
-                showToast("VK user id имеет смысл только вместе с токеном", "error");
-                return;
-            }
+            const tokenId = (document.getElementById('newGroupTokenSelect')?.value || '').trim();
             const btn = document.getElementById('createGroupBtn');
             btn.disabled = true;
             try {
                 let r = await api("/api/groups", {
                     method: "POST",
-                    body: JSON.stringify({ name: name, vk_token: vkToken, vk_token_user_id: vkUserId })
+                    body: JSON.stringify({ name: name, vk_token_id: tokenId || null })
                 });
                 if (r.ok) {
                     showToast("Группа создана");
@@ -138,22 +126,17 @@
             if (!isGroupInlineEditing) {
                 document.getElementById('groupDlgTitle').textContent = group.name || 'Группа';
             }
-            const vkPreview = group.has_group_vk_token ? (group.vk_token_preview || '') : '';
-            const vkStatusEl = document.getElementById('groupVkTokenStatus');
-            if (vkStatusEl) {
-                vkStatusEl.textContent = group.has_group_vk_token
-                    ? (vkPreview ? 'Токен задан · ' + vkPreview : 'Токен задан')
+            const hasToken = group.token_source === 'group' && !!group.token_id;
+            const tokenStatusEl = document.getElementById('groupTokenStatus');
+            if (tokenStatusEl) {
+                tokenStatusEl.textContent = hasToken
+                    ? ('Токен: ' + (group.token_label || 'VK-токен') + (group.token_preview ? ' · ' + group.token_preview : ''))
                     : 'Токен не задан';
-                vkStatusEl.style.color = group.has_group_vk_token ? 'var(--primary)' : 'var(--text-muted)';
+                tokenStatusEl.style.color = hasToken ? 'var(--primary)' : 'var(--text-muted)';
             }
-            const vkUserIdInput = document.getElementById('groupVkUserIdInput');
-            if (vkUserIdInput) vkUserIdInput.value = group.vk_token_user_id || '';
-            const vkTokenInput = document.getElementById('groupVkTokenInput');
-            if (vkTokenInput) {
-                vkTokenInput.value = '';
-                vkTokenInput.placeholder = vkPreview
-                    ? 'Текущий: ' + vkPreview + ' · вставьте новый для замены'
-                    : 'Вставьте новый токен...';
+            const tokenSelect = document.getElementById('groupTokenSelect');
+            if (tokenSelect) {
+                tokenSelect.innerHTML = vkTokenOptionsHtml(hasToken ? group.token_id : '', 'без токена');
             }
             const groupClients = (window.clientsData || []).filter(c => c.group_id === window.currentViewingGroupId);
             let sumUp = 0, sumDown = 0, sumSessions = 0;
@@ -200,31 +183,22 @@
             refreshPresenceBadges();
         }
 
-        async function saveGroupVkToken() {
+        async function saveGroupTokenSelection() {
             const groupId = window.currentViewingGroupId;
             if (!groupId) return;
-            const tokenInput = document.getElementById('groupVkTokenInput');
-            const userIdInput = document.getElementById('groupVkUserIdInput');
-            const token = tokenInput ? tokenInput.value.trim() : '';
-            const userId = userIdInput ? userIdInput.value.trim() : '';
-            if (!token) {
-                showToast("Введите новый VK-токен группы", "error");
+            await ensureVkTokensLoaded(true);
+            if (!vkTokensLoaded) {
+                showToast("Реестр токенов не загружен — назначение не изменено", "error");
                 return;
             }
-            if (/\s/.test(token) || token.length > 4096) {
-                showToast("VK токен не должен содержать пробелы и должен быть короче 4097 символов", "error");
-                return;
-            }
-            if (userId && !/^[0-9]{1,20}$/.test(userId)) {
-                showToast("VK user id: только цифры, до 20 символов", "error");
-                return;
-            }
+            refreshCurrentGroupDlgView();
+            const tokenId = (document.getElementById('groupTokenSelect')?.value || '').trim();
             const r = await api("/api/groups/" + encodeURIComponent(groupId), {
                 method: "PUT",
-                body: JSON.stringify({ vk_token: token, vk_token_user_id: userId })
+                body: JSON.stringify({ vk_token_id: tokenId || null })
             });
             if (r.ok) {
-                showToast("VK-токен группы сохранён");
+                showToast(tokenId ? "VK-токен группы сохранён" : "VK-токен группы снят");
                 await loadClients();
                 if (window.currentViewingGroupId) refreshCurrentGroupDlgView();
             } else {
@@ -232,30 +206,14 @@
             }
         }
 
-        async function clearGroupVkToken() {
-            const groupId = window.currentViewingGroupId;
-            if (!groupId) return;
-            if (!confirm("Очистить VK-токен группы? Публичная подписка перестанет работать, пока токен не задан заново.")) return;
-            const r = await api("/api/groups/" + encodeURIComponent(groupId), {
-                method: "PUT",
-                body: JSON.stringify({ vk_token: "", vk_token_user_id: "" })
-            });
-            if (r.ok) {
-                showToast("VK-токен группы очищен");
-                await loadClients();
-                if (window.currentViewingGroupId) refreshCurrentGroupDlgView();
-            } else {
-                showToast(await r.text(), "error");
-            }
-        }
-
-        function openGroupDlg(groupId) {
+        async function openGroupDlg(groupId) {
             window.currentViewingGroupId = groupId;
             exitGroupInlineEdit();
             const gSearch = document.getElementById('groupSearchInput');
             if (gSearch) gSearch.value = '';
             const gClear = document.getElementById('groupSearchClearBtn');
             if (gClear) gClear.style.display = 'none';
+            await ensureVkTokensLoaded(true);
             refreshCurrentGroupDlgView();
             const inputEl = document.getElementById('groupDlgTitleInput');
             if (inputEl) {

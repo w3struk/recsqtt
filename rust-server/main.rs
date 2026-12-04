@@ -1028,10 +1028,10 @@ async fn async_main() -> Result<()> {
         Err(_) => eprintln!("[PROXY] startup policy cleanup timed out"),
     }
 
-    // Support floor: the database is either absent (fresh install) or written
-    // by 2.5.2+ with schema_version=2. Refuse anything else before the writer
-    // connection, the TUN device, the certificate and the panel exist, so an
-    // old database is never half-read and user data stays untouched.
+    // Support floor: the database is absent (fresh install), schema_version=2
+    // (migrated to 3 on open), or schema_version=3. Refuse anything else before
+    // the writer connection, the TUN device, the certificate and the panel
+    // exist, so an old database is never half-read and user data stays untouched.
     model::ensure_supported_database(&args.config_dir)?;
 
     let mut db = load_database(&args.config_dir)?;

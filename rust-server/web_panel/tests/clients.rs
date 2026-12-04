@@ -22,6 +22,10 @@ fn client_info_serializes_presence_keys_in_snake_case() {
         link: String::new(),
         link_error: String::new(),
         has_group_vk_token: false,
+        token_id: String::new(),
+        token_label: String::new(),
+        token_preview: String::new(),
+        token_source: "none".to_owned(),
         sub_uuid: String::new(),
         workers: None,
     };

@@ -1,4 +1,4 @@
-        function openNewClientDlg(groupId = null, groupName = null) {
+        async function openNewClientDlg(groupId = null, groupName = null) {
             const targetGid = groupId || '';
             const scopeClients = (window.clientsData || []).filter(c => (c.group_id || '') === targetGid);
             document.getElementById('cname').value = generateUniqueClientName(scopeClients.map(c => c.name));
@@ -17,7 +17,31 @@
                 groupNameSpan.textContent = '';
                 groupIdInput.value = '';
             }
+            await ensureVkTokensLoaded(true);
+            const tokenSelect = document.getElementById('newClientTokenSelect');
+            if (tokenSelect) {
+                tokenSelect.innerHTML = vkTokenOptionsHtml('', 'наследовать от группы');
+            }
+            updateNewClientTokenHint();
             document.getElementById('newDlg').showModal();
+        }
+
+        function updateNewClientTokenHint() {
+            const hint = document.getElementById('newClientTokenHint');
+            if (!hint) return;
+            const selected = (document.getElementById('newClientTokenSelect')?.value || '').trim();
+            const groupId = document.getElementById('newDlgGroupId')?.value || '';
+            const group = groupId
+                ? (window.groupsData || []).find(g => g.id === groupId)
+                : null;
+            if (selected) {
+                hint.textContent = 'Будет назначен токен: ' + vkTokenDisplay(selected) + '.';
+            } else if (group && group.has_group_vk_token) {
+                hint.textContent = 'Наследование: ' + (group.token_label || 'токен группы')
+                    + (group.token_preview ? ' · ' + group.token_preview : '') + '.';
+            } else {
+                hint.textContent = 'Без токена группы создание невозможно: выберите токен из реестра или задайте токен группы.';
+            }
         }
 
         async function createClient() {
@@ -29,10 +53,10 @@
                 const targetGroup = targetGid
                     ? (window.groupsData || []).find(g => g.id === targetGid)
                     : null;
+                const selectedTokenId = (document.getElementById('newClientTokenSelect')?.value || '').trim();
                 const hasGroupToken = !!(targetGroup && targetGroup.has_group_vk_token);
-                const hasSharedToken = typeof sharedVkToken !== 'undefined' && !!sharedVkToken;
-                if (!hasGroupToken && !hasSharedToken) {
-                    showToast("Сначала задайте VK-токен: общий в настройках или групповой в группе", "error");
+                if (!selectedTokenId && !hasGroupToken) {
+                    showToast("Сначала задайте VK-токен: выберите токен из реестра или задайте токен группы", "error");
                     return;
                 }
                 let name = document.getElementById('cname').value.trim();
@@ -41,14 +65,16 @@
                     name = generateUniqueClientName(scopeClients.map(c => c.name));
                 }
                 const workersVal = parseInt(document.getElementById('new_workers')?.value || '0', 10) || 0;
+                const payload = {
+                    name: name,
+                    group_id: targetGid,
+                    days: +document.getElementById('days').value,
+                    workers: workersVal
+                };
+                if (selectedTokenId) payload.vk_token_id = selectedTokenId;
                 let r = await api("/api/clients", {
                     method: "POST",
-                    body: JSON.stringify({
-                        name: name,
-                        group_id: targetGid,
-                        days: +document.getElementById('days').value,
-                        workers: workersVal
-                    })
+                    body: JSON.stringify(payload)
                 });
 
                 if(!r.ok) { showToast(await r.text(), "error"); } else {
@@ -61,7 +87,7 @@
 
         let activeClient = null;
 
-        function openEditClientDlg(c) {
+        async function openEditClientDlg(c) {
             activeClient = c;
 
             document.getElementById('edit_name').value = c.name || '';
@@ -72,6 +98,14 @@
                 ).join('');
                 groupSelect.value = c.group_id || "";
             }
+
+            await ensureVkTokensLoaded(true);
+            const tokenSelect = document.getElementById('editClientTokenSelect');
+            if (tokenSelect) {
+                const selected = c.token_source === 'client' ? (c.token_id || '') : '';
+                tokenSelect.innerHTML = vkTokenOptionsHtml(selected, 'наследовать от группы');
+            }
+            updateEditClientTokenHint();
             document.getElementById('edit_pass').value = c.password || '';
 
             let remainingDays = 0;
@@ -98,6 +132,28 @@
             document.getElementById('edit_statusBtn').innerHTML = c.active ? 'Выкл' : 'Вкл';
 
             document.getElementById('editDlg').showModal();
+        }
+
+        function updateEditClientTokenHint() {
+            const hint = document.getElementById('editClientTokenHint');
+            if (!hint) return;
+            if (!vkTokensLoaded) {
+                hint.textContent = 'Реестр токенов не загружен: назначение клиента не изменится при сохранении.';
+                return;
+            }
+            const selected = (document.getElementById('editClientTokenSelect')?.value || '').trim();
+            const groupId = document.getElementById('edit_group')?.value || '';
+            const group = groupId
+                ? (window.groupsData || []).find(g => g.id === groupId)
+                : null;
+            if (selected) {
+                hint.textContent = 'Клиентский токен: ' + vkTokenDisplay(selected) + ' (важнее группового).';
+            } else if (group && group.has_group_vk_token) {
+                hint.textContent = 'Наследование: ' + (group.token_label || 'токен группы')
+                    + (group.token_preview ? ' · ' + group.token_preview : '') + '.';
+            } else {
+                hint.textContent = 'Наследование: у группы нет токена — ссылка не будет создана.';
+            }
         }
 
         async function copyPasswordText() {
@@ -151,16 +207,21 @@
                     const scopeClients = (window.clientsData || []).filter(c => (c.group_id || '') === targetGid && c.password !== activeClient.password);
                     name = generateUniqueClientName(scopeClients.map(c => c.name));
                 }
+                const selectedTokenId = (document.getElementById('editClientTokenSelect')?.value || '').trim();
+                const payload = {
+                    name: name,
+                    group_id: targetGid,
+                    days: +document.getElementById('edit_days').value,
+                    peer_port: activeClient.peer_port || window.serverDefaultPeerPort || 46000,
+                    local_port: activeClient.local_port || 0,
+                    workers: parseInt(document.getElementById('edit_workers')?.value || '0', 10) || 0
+                };
+                // Не снимаем назначение, если реестр не загрузился: селект пуст,
+                // и null стёр бы токен при правке несвязанного поля.
+                if (vkTokensLoaded) payload.vk_token_id = selectedTokenId || null;
                 let r = await api("/api/clients/" + encodeURIComponent(activeClient.password), {
                     method: "POST",
-                    body: JSON.stringify({
-                        name: name,
-                        group_id: targetGid,
-                        days: +document.getElementById('edit_days').value,
-                        peer_port: activeClient.peer_port || window.serverDefaultPeerPort || 46000,
-                        local_port: activeClient.local_port || 0,
-                        workers: parseInt(document.getElementById('edit_workers')?.value || '0', 10) || 0
-                    })
+                    body: JSON.stringify(payload)
                 });
 
                 if(!r.ok) {

@@ -88,9 +88,14 @@ pub(crate) async fn client_sub_page(
     } else {
         entry.dtls_port
     };
-    let (group_token, group_user_id) = match group_vk_credentials(&entry.group_id, &db) {
-        Some(credentials) => credentials,
-        None => return (StatusCode::CONFLICT, SUBSCRIPTION_GROUP_TOKEN_REQUIRED).into_response(),
+    // Public pages embed the client's own token first, then its group's; there
+    // is no shared fallback.
+    let (group_token, group_user_id) = match resolve(entry, &db) {
+        Some((token, _)) => (
+            token.token.as_str(),
+            token.user_id.as_deref().unwrap_or_default(),
+        ),
+        None => return (StatusCode::CONFLICT, SUBSCRIPTION_TOKEN_REQUIRED).into_response(),
     };
     let link = match make_entry_link(
         &host,
@@ -142,14 +147,15 @@ pub(crate) async fn client_sub_json(
     } else {
         entry.dtls_port
     };
-    let (group_token, group_user_id) = match group_vk_credentials(&entry.group_id, &db) {
-        Some(credentials) => credentials,
+    let (group_token, group_user_id) = match resolve(entry, &db) {
+        Some((token, _)) => (
+            token.token.as_str(),
+            token.user_id.as_deref().unwrap_or_default(),
+        ),
         None => {
             return (
                 StatusCode::CONFLICT,
-                Json(
-                    serde_json::json!({ "ok": false, "error": SUBSCRIPTION_GROUP_TOKEN_REQUIRED }),
-                ),
+                Json(serde_json::json!({ "ok": false, "error": SUBSCRIPTION_TOKEN_REQUIRED })),
             )
                 .into_response();
         }

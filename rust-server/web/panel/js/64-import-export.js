@@ -39,13 +39,12 @@
                 filtered.clients = data.clients;
                 filtered.groups = data.groups;
                 filtered.routing_rules = data.routing_rules;
+                filtered.vk_tokens = data.vk_tokens;
             }
             if (incSettings) {
                 filtered.dns = data.dns;
                 filtered.dns_provider = data.dns_provider;
                 filtered.auto_restart_interval_hours = data.auto_restart_interval_hours;
-                filtered.vk_access_token = data.vk_access_token;
-                filtered.vk_access_token_user_id = data.vk_access_token_user_id;
             }
             return filtered;
         }
@@ -141,8 +140,11 @@
                     throw new Error(err || r.statusText);
                 }
                 const res = await r.json();
+                const warnings = Array.isArray(res.warnings) ? res.warnings : [];
                 statusEl.style.color = 'var(--success)';
-                statusEl.textContent = 'Успешно! Добавлено новых клиентов: ' + (res.added_clients || 0) + ' ✓';
+                statusEl.textContent = 'Успешно! Добавлено новых клиентов: ' + (res.added_clients || 0)
+                    + (warnings.length ? ' · предупреждения: ' + warnings.join('; ') : '') + ' ✓';
+                if (warnings.length) console.warn('Импорт: предупреждения', warnings);
                 if (typeof loadClients === 'function') loadClients();
                 if (typeof loadSettings === 'function') loadSettings();
                 setTimeout(() => {

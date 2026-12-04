@@ -55,22 +55,32 @@ async fn clients_list_does_not_invent_dot3_for_empty_ip() {
 
 #[tokio::test]
 async fn clients_get_with_empty_database_returns_empty_list() {
-    let db = Database {
-        vk_access_token: "vk1.global".to_owned(),
-        ..Database::default()
-    };
-    let fixture = Fixture::new(db).await;
+    let fixture = Fixture::new(Database::default()).await;
     let response = fixture.request("GET", "/api/clients", Vec::new()).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let list: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(list, json!([]));
 
+    fixture.app.db.write().await.vk_tokens.insert(
+        "vkt_any".to_owned(),
+        model::VkToken {
+            id: "vkt_any".to_owned(),
+            label: "Any".to_owned(),
+            user_id: None,
+            token: "vk1.any-token".to_owned(),
+        },
+    );
     let response = fixture
         .request(
             "POST",
             "/api/clients",
-            serde_json::to_vec(&json!({"name": "Первый", "days": 0})).unwrap(),
+            serde_json::to_vec(&json!({
+                "name": "Первый",
+                "days": 0,
+                "vk_token_id": "vkt_any",
+            }))
+            .unwrap(),
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -84,10 +94,7 @@ async fn clients_get_with_empty_database_returns_empty_list() {
 #[tokio::test]
 async fn owner_is_mutable_through_regular_handlers() {
     const OWNER: &str = "OwnerMainPass123";
-    let mut db = Database {
-        vk_access_token: "vk1.global".to_owned(),
-        ..Database::default()
-    };
+    let mut db = Database::default();
     db.passwords.insert(
         "OwnerMainPass123".to_owned(),
         PasswordEntry {
@@ -334,13 +341,21 @@ async fn client_update_saves_metadata_without_a_token_and_reports_link_error() {
 #[tokio::test]
 async fn clients_create_links_with_the_group_token_and_no_global_one() {
     let mut db = Database::default();
+    db.vk_tokens.insert(
+        "vkt_g1".to_owned(),
+        model::VkToken {
+            id: "vkt_g1".to_owned(),
+            label: "Групповой".to_owned(),
+            user_id: Some("777".to_owned()),
+            token: "vk1.group-token".to_owned(),
+        },
+    );
     db.groups.insert(
         "g1".to_owned(),
         model::ClientGroup {
             id: "g1".to_owned(),
             name: "Группа".to_owned(),
-            vk_token: Some("vk1.group-token".to_owned()),
-            vk_token_user_id: Some("777".to_owned()),
+            token_id: Some("vkt_g1".to_owned()),
             ..Default::default()
         },
     );
@@ -367,5 +382,165 @@ async fn clients_create_links_with_the_group_token_and_no_global_one() {
     assert!(
         !list[0]["link"].as_str().unwrap().is_empty(),
         "a link with the group token must be present"
+    );
+}
+
+fn registry_fixture() -> Database {
+    let mut db = Database::default();
+    db.vk_tokens.insert(
+        "vkt_group".to_owned(),
+        model::VkToken {
+            id: "vkt_group".to_owned(),
+            label: "Групповой".to_owned(),
+            user_id: Some("777".to_owned()),
+            token: "vk1.group-token".to_owned(),
+        },
+    );
+    db.vk_tokens.insert(
+        "vkt_client".to_owned(),
+        model::VkToken {
+            id: "vkt_client".to_owned(),
+            label: "Клиентский".to_owned(),
+            user_id: Some("888".to_owned()),
+            token: "vk1.client-token".to_owned(),
+        },
+    );
+    db.groups.insert(
+        "g1".to_owned(),
+        model::ClientGroup {
+            id: "g1".to_owned(),
+            name: "Группа".to_owned(),
+            token_id: Some("vkt_group".to_owned()),
+            ..Default::default()
+        },
+    );
+    db
+}
+
+#[tokio::test]
+async fn client_create_assigns_a_registry_token_and_links_with_it() {
+    let fixture = Fixture::new(registry_fixture()).await;
+    let response = fixture
+        .request(
+            "POST",
+            "/api/clients",
+            serde_json::to_vec(&json!({
+                "name": "С своим токеном",
+                "days": 0,
+                "group_id": "g1",
+                "vk_token_id": "vkt_client",
+            }))
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let created: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(created["vk_token_id"], "vkt_client");
+    let link = created["link"].as_str().unwrap();
+    let payload = crate::web_panel::decrypt_csqtt_link(link).expect("link decrypts");
+    assert!(payload.contains("&token=vk1.client-token"), "{payload}");
+    assert!(payload.contains("&user_id=888"), "{payload}");
+
+    let db = fixture.app.db.read().await;
+    let entry = db
+        .passwords
+        .values()
+        .find(|entry| entry.name == "С своим токеном")
+        .expect("client created");
+    assert_eq!(entry.token_id.as_deref(), Some("vkt_client"));
+}
+
+#[tokio::test]
+async fn client_update_token_id_is_tri_state() {
+    const CLIENT: &str = "TriStateClient01";
+    let mut db = registry_fixture();
+    db.passwords.insert(
+        CLIENT.to_owned(),
+        PasswordEntry {
+            ip: "10.66.67.2".to_owned(),
+            group_id: "g1".to_owned(),
+            token_id: Some("vkt_client".to_owned()),
+            ..Default::default()
+        },
+    );
+    let fixture = Fixture::new(db).await;
+
+    // omitted: keep the client override
+    let response = fixture
+        .request(
+            "POST",
+            &format!("/api/clients/{CLIENT}"),
+            serde_json::to_vec(&json!({"name": "T", "days": 0})).unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        fixture.app.db.read().await.passwords[CLIENT]
+            .token_id
+            .as_deref(),
+        Some("vkt_client")
+    );
+
+    // null: clear it, so the group token becomes effective again
+    let response = fixture
+        .request(
+            "POST",
+            &format!("/api/clients/{CLIENT}"),
+            br#"{"name":"T","days":0,"vk_token_id":null}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(fixture.app.db.read().await.passwords[CLIENT].token_id, None);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let updated: Value = serde_json::from_slice(&body).unwrap();
+    let payload = crate::web_panel::decrypt_csqtt_link(updated["link"].as_str().unwrap())
+        .expect("link decrypts");
+    assert!(payload.contains("&token=vk1.group-token"), "{payload}");
+
+    // a non-empty id assigns again
+    let response = fixture
+        .request(
+            "POST",
+            &format!("/api/clients/{CLIENT}"),
+            br#"{"name":"T","days":0,"vk_token_id":"vkt_client"}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        fixture.app.db.read().await.passwords[CLIENT]
+            .token_id
+            .as_deref(),
+        Some("vkt_client")
+    );
+}
+
+#[tokio::test]
+async fn client_update_rejects_an_unknown_token_id() {
+    const CLIENT: &str = "UnknownToken01";
+    let mut db = registry_fixture();
+    db.passwords.insert(
+        CLIENT.to_owned(),
+        PasswordEntry {
+            ip: "10.66.67.2".to_owned(),
+            group_id: "g1".to_owned(),
+            token_id: Some("vkt_client".to_owned()),
+            ..Default::default()
+        },
+    );
+    let fixture = Fixture::new(db).await;
+    let response = fixture
+        .request(
+            "POST",
+            &format!("/api/clients/{CLIENT}"),
+            br#"{"name":"T","days":0,"vk_token_id":"vkt_missing"}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        fixture.app.db.read().await.passwords[CLIENT]
+            .token_id
+            .as_deref(),
+        Some("vkt_client")
     );
 }

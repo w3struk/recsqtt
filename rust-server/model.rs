@@ -28,13 +28,24 @@ pub struct ClientGroup {
     pub routing_rule_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workers: Option<u32>,
+    /// Reference into `Database.vk_tokens`. The token itself is not copied onto
+    /// the group: one registry entry may be shared by several groups.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vk_token: Option<String>,
-    /// VK user id paired with `vk_token`; unlike the token itself it is not a
-    /// secret, but it must not fall back to the global one when the group token
-    /// wins — otherwise the owner of the calls would be wrong.
+    pub token_id: Option<String>,
+}
+
+/// A VK credential in the install-wide registry. `token` is write-only in the
+/// API: it is stored here and embedded into links/subscriptions, never echoed.
+/// Entries are unique by the `(token, user_id)` pair; the same token with a
+/// different owner is a separate credential.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VkToken {
+    pub id: String,
+    pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vk_token_user_id: Option<String>,
+    pub user_id: Option<String>,
+    pub token: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +111,9 @@ pub struct PasswordEntry {
     pub sub_uuid: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workers: Option<u32>,
+    /// Per-client override of the group's token; `resolve` prefers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
 }
 
 pub const DEFAULT_LOCAL_PROXY_PORT: u16 = 45000;
@@ -237,13 +251,8 @@ pub struct Database {
     pub auto_restart_interval_hours: Option<u8>,
     pub admin_id: String,
     pub bot_token: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub vk_access_token: String,
-    /// VK user id paired with the global `vk_access_token`. Empty while the
-    /// admin has not filled it in; the client then falls back to the token
-    /// fingerprint.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub vk_access_token_user_id: String,
+    #[serde(default)]
+    pub vk_tokens: BTreeMap<String, VkToken>,
     #[serde(default, alias = "slots")]
     pub passwords: BTreeMap<String, PasswordEntry>,
     pub web_sessions: BTreeMap<String, i64>,
@@ -714,7 +723,7 @@ pub fn is_expired(entry: &PasswordEntry) -> bool {
     entry.expires_at != 0 && now() > entry.expires_at
 }
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 // The address an IMPORTED client gets: its own only when it is in this server's pool and no client already has it —
 // an export merged into a server with clients (or two clients of one export on one address) gave two clients one
@@ -785,7 +794,8 @@ CREATE TABLE IF NOT EXISTS passwords (
     group_id       TEXT    NOT NULL DEFAULT '',
     routing_rule_id TEXT   NOT NULL DEFAULT '',
     sub_uuid       TEXT    NOT NULL DEFAULT '',
-    workers        INTEGER
+    workers        INTEGER,
+    token_id       TEXT
 );
 CREATE TABLE IF NOT EXISTS local_proxy_profiles (
     id         TEXT PRIMARY KEY,
@@ -806,7 +816,14 @@ CREATE TABLE IF NOT EXISTS client_groups (
     sub_uuid        TEXT NOT NULL DEFAULT '',
     workers         INTEGER,
     vk_token        TEXT,
-    vk_token_user_id TEXT
+    vk_token_user_id TEXT,
+    token_id        TEXT
+);
+CREATE TABLE IF NOT EXISTS vk_tokens (
+    id      TEXT PRIMARY KEY,
+    label   TEXT NOT NULL,
+    user_id TEXT,
+    token   TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS routing_rules (
     id                   TEXT PRIMARY KEY,
@@ -877,6 +894,7 @@ fn open_database_connection(config_dir: &Path) -> Result<Connection> {
     ensure_password_columns(&connection)?;
     ensure_routing_rule_columns(&connection)?;
     ensure_client_group_columns(&connection)?;
+    ensure_vk_registry(&connection)?;
     Ok(connection)
 }
 
@@ -908,6 +926,192 @@ fn ensure_client_group_columns(connection: &Connection) -> Result<()> {
             .context("add vk_token_user_id column")?;
     }
     Ok(())
+}
+
+fn ensure_vk_registry(connection: &Connection) -> Result<()> {
+    if meta_value(connection, "vk_registry_migrated")?.as_deref() == Some("1") {
+        return Ok(());
+    }
+    let transaction = connection
+        .unchecked_transaction()
+        .context("begin vk registry transaction")?;
+    transaction
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS vk_tokens (
+                id      TEXT PRIMARY KEY,
+                label   TEXT NOT NULL,
+                user_id TEXT,
+                token   TEXT NOT NULL
+            );",
+        )
+        .context("create vk_tokens table")?;
+    ensure_column(&transaction, "passwords", "token_id", "TEXT")?;
+    ensure_column(&transaction, "client_groups", "token_id", "TEXT")?;
+
+    let global_token = meta_value(&transaction, "vk_access_token")?.unwrap_or_default();
+    let global_user_id = meta_value(&transaction, "vk_access_token_user_id")?.unwrap_or_default();
+    let global_token = global_token.trim();
+    let global_user_id = normalize_optional_vk_user_id(&global_user_id);
+
+    let mut entries: Vec<VkToken> = Vec::new();
+    let global_id = if global_token.is_empty() {
+        None
+    } else {
+        Some(vk_migration_entry(
+            &mut entries,
+            global_token,
+            global_user_id.as_deref(),
+            "Общий",
+        ))
+    };
+
+    let mut group_tokens: Vec<(String, String)> = Vec::new();
+    let mut group_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    {
+        let mut select = transaction
+            .prepare("SELECT id, vk_token, vk_token_user_id FROM client_groups")
+            .context("prepare legacy group token select")?;
+        let mut rows = select.query([]).context("read legacy group tokens")?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0).context("read legacy group id")?;
+            group_ids.insert(id.clone());
+            let token: Option<String> = row.get(1).ok().flatten();
+            let user_id: Option<String> = row.get(2).ok().flatten();
+            let token = token.unwrap_or_default();
+            let token = token.trim();
+            let assigned = if token.is_empty() {
+                global_id.clone()
+            } else {
+                let user_id = normalize_optional_vk_user_id(user_id.as_deref().unwrap_or_default());
+                Some(vk_migration_entry(
+                    &mut entries,
+                    token,
+                    user_id.as_deref(),
+                    "Групповой",
+                ))
+            };
+            if let Some(token_id) = assigned {
+                group_tokens.push((id, token_id));
+            }
+        }
+    }
+    let mut client_tokens: Vec<(String, String)> = Vec::new();
+    if let Some(global_id) = global_id.as_deref() {
+        let mut select = transaction
+            .prepare("SELECT password, group_id FROM passwords")
+            .context("prepare legacy client group select")?;
+        let mut rows = select.query([]).context("read legacy client groups")?;
+        while let Some(row) = rows.next()? {
+            let password: String = row.get(0).context("read legacy client password")?;
+            let group_id: String = row.get(1).unwrap_or_default();
+            if group_id.trim().is_empty() || !group_ids.contains(group_id.trim()) {
+                client_tokens.push((password, global_id.to_owned()));
+            }
+        }
+    }
+    {
+        let mut insert = transaction
+            .prepare("INSERT INTO vk_tokens (id, label, user_id, token) VALUES (?1, ?2, ?3, ?4)")
+            .context("prepare vk_tokens migration insert")?;
+        for entry in &entries {
+            insert
+                .execute(rusqlite::params![
+                    entry.id,
+                    entry.label,
+                    entry.user_id.as_deref(),
+                    entry.token
+                ])
+                .context("write migrated vk token")?;
+        }
+    }
+    for (id, token_id) in &group_tokens {
+        transaction
+            .execute(
+                "UPDATE client_groups SET token_id = ?2 WHERE id = ?1",
+                rusqlite::params![id, token_id],
+            )
+            .with_context(|| format!("assign migrated token to group {id}"))?;
+    }
+    for (password, token_id) in &client_tokens {
+        transaction
+            .execute(
+                "UPDATE passwords SET token_id = ?2 WHERE password = ?1",
+                rusqlite::params![password, token_id],
+            )
+            .with_context(|| format!("assign migrated token to client {}", secret_tag(password)))?;
+    }
+    let schema_version = SCHEMA_VERSION.to_string();
+    for (key, value) in [
+        ("vk_registry_migrated", "1"),
+        ("schema_version", schema_version.as_str()),
+    ] {
+        transaction
+            .execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                rusqlite::params![key, value],
+            )
+            .context("write vk registry migration marker")?;
+    }
+    transaction
+        .commit()
+        .context("commit vk registry transaction")?;
+    Ok(())
+}
+
+fn ensure_column(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<()> {
+    let mut statement = connection
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .with_context(|| format!("prepare {table} schema check"))?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .with_context(|| format!("read {table} schema"))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .with_context(|| format!("collect {table} schema"))?;
+    if !columns.iter().any(|existing| existing == column) {
+        connection
+            .execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+                [],
+            )
+            .with_context(|| format!("add {table}.{column} column"))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn normalize_optional_vk_user_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn vk_migration_entry(
+    entries: &mut Vec<VkToken>,
+    token: &str,
+    user_id: Option<&str>,
+    label: &str,
+) -> String {
+    if let Some(existing) = entries
+        .iter()
+        .find(|entry| entry.token == token && entry.user_id.as_deref() == user_id)
+    {
+        return existing.id.clone();
+    }
+    let mut id = format!("vkt_{}", random_token(8));
+    while entries.iter().any(|entry| entry.id == id) {
+        id = format!("vkt_{}", random_token(8));
+    }
+    entries.push(VkToken {
+        id: id.clone(),
+        label: label.to_owned(),
+        user_id: user_id.map(str::to_owned),
+        token: token.to_owned(),
+    });
+    id
 }
 
 fn ensure_routing_rule_columns(connection: &Connection) -> Result<()> {
@@ -1049,11 +1253,6 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
         ),
         ("admin_id", db.admin_id.as_str()),
         ("bot_token", db.bot_token.as_str()),
-        ("vk_access_token", db.vk_access_token.as_str()),
-        (
-            "vk_access_token_user_id",
-            db.vk_access_token_user_id.as_str(),
-        ),
     ] {
         transaction
             .execute(
@@ -1099,14 +1298,13 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
     {
         let mut insert = transaction
             .prepare(
-                "INSERT INTO client_groups (id, name, routing_rule_id, workers, vk_token, vk_token_user_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO client_groups (id, name, routing_rule_id, workers, token_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     routing_rule_id = excluded.routing_rule_id,
                     workers = excluded.workers,
-                    vk_token = excluded.vk_token,
-                    vk_token_user_id = excluded.vk_token_user_id",
+                    token_id = excluded.token_id",
             )
             .context("prepare client_groups insert")?;
         for group in db.groups.values() {
@@ -1116,10 +1314,41 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
                     group.name,
                     group.routing_rule_id,
                     group.workers.map(|w| w as i64),
-                    group.vk_token.as_deref(),
-                    group.vk_token_user_id.as_deref(),
+                    group.token_id.as_deref(),
                 ])
                 .with_context(|| format!("write group {}", group.id))?;
+        }
+    }
+    for token_id in existing_row_keys(&transaction, "SELECT id FROM vk_tokens")? {
+        if !db.vk_tokens.contains_key(&token_id) {
+            transaction
+                .execute(
+                    "DELETE FROM vk_tokens WHERE id = ?1",
+                    rusqlite::params![token_id],
+                )
+                .with_context(|| format!("remove vk token {token_id}"))?;
+        }
+    }
+    {
+        let mut insert = transaction
+            .prepare(
+                "INSERT INTO vk_tokens (id, label, user_id, token)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET
+                    label = excluded.label,
+                    user_id = excluded.user_id,
+                    token = excluded.token",
+            )
+            .context("prepare vk_tokens insert")?;
+        for token in db.vk_tokens.values() {
+            insert
+                .execute(rusqlite::params![
+                    token.id,
+                    token.label,
+                    token.user_id.as_deref(),
+                    token.token,
+                ])
+                .with_context(|| format!("write vk token {}", token.id))?;
         }
     }
     for rule_id in existing_row_keys(&transaction, "SELECT id FROM routing_rules")? {
@@ -1181,8 +1410,8 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
                     password, ip, expires_at, down_bytes, up_bytes,
                     ports, is_deactivated, name,
                     dtls_port, wg_port, local_port, group_id, routing_rule_id, sub_uuid, workers,
-                    last_online
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                    last_online, token_id
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
                 ON CONFLICT(password) DO UPDATE SET
                     ip = excluded.ip,
                     expires_at = excluded.expires_at,
@@ -1198,7 +1427,8 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
                     group_id = excluded.group_id,
                     routing_rule_id = excluded.routing_rule_id,
                     sub_uuid = excluded.sub_uuid,
-                    workers = excluded.workers",
+                    workers = excluded.workers,
+                    token_id = excluded.token_id",
             )
             .context("prepare passwords insert")?;
         for (password, entry) in &db.passwords {
@@ -1220,6 +1450,7 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
                     entry.sub_uuid,
                     entry.workers.map(|w| w as i64),
                     entry.last_online,
+                    entry.token_id.as_deref(),
                 ])
                 .with_context(|| format!("write password {}", secret_tag(password)))?;
         }
@@ -1299,8 +1530,6 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
                 }
                 "admin_id" => db.admin_id = value,
                 "bot_token" => db.bot_token = value,
-                "vk_access_token" => db.vk_access_token = value,
-                "vk_access_token_user_id" => db.vk_access_token_user_id = value,
                 "logging_active" => db.logging_active = Some(value == "1"),
                 _ => {}
             }
@@ -1312,7 +1541,7 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
                 "SELECT password, ip, expires_at, down_bytes, up_bytes,
                         ports, is_deactivated, name,
                         dtls_port, wg_port, local_port, group_id, routing_rule_id, sub_uuid, workers,
-                        last_online
+                        last_online, token_id
                  FROM passwords",
             )
             .context("prepare passwords select")?;
@@ -1345,6 +1574,7 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
                 routing_rule_id: row.get(12).unwrap_or_default(),
                 sub_uuid,
                 workers,
+                token_id: row.get::<_, Option<String>>(16).ok().flatten(),
             };
             db.passwords.insert(password, entry);
         }
@@ -1368,7 +1598,7 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
     }
     {
         let mut select = connection
-            .prepare("SELECT id, name, routing_rule_id, workers, vk_token, vk_token_user_id FROM client_groups")
+            .prepare("SELECT id, name, routing_rule_id, workers, token_id FROM client_groups")
             .context("prepare client_groups select")?;
         let mut rows = select.query([]).context("read client_groups")?;
         while let Some(row) = rows.next()? {
@@ -1380,8 +1610,7 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
                 .ok()
                 .flatten()
                 .and_then(|w| (3..=100).contains(&w).then_some(w as u32));
-            let vk_token: Option<String> = row.get(4).ok().flatten();
-            let vk_token_user_id: Option<String> = row.get(5).ok().flatten();
+            let token_id: Option<String> = row.get(4).ok().flatten();
             db.groups.insert(
                 id.clone(),
                 ClientGroup {
@@ -1389,8 +1618,25 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
                     name,
                     routing_rule_id,
                     workers,
-                    vk_token,
-                    vk_token_user_id,
+                    token_id,
+                },
+            );
+        }
+    }
+    {
+        let mut select = connection
+            .prepare("SELECT id, label, user_id, token FROM vk_tokens")
+            .context("prepare vk_tokens select")?;
+        let mut rows = select.query([]).context("read vk_tokens")?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0).context("read vk token id")?;
+            db.vk_tokens.insert(
+                id.clone(),
+                VkToken {
+                    id,
+                    label: row.get(1).unwrap_or_default(),
+                    user_id: row.get(2).ok().flatten(),
+                    token: row.get(3).unwrap_or_default(),
                 },
             );
         }
@@ -1484,10 +1730,11 @@ pub fn load_database(config_dir: &Path) -> Result<Database> {
 /// Refuses to start on a database this release cannot read. Must run before
 /// `load_database` and before anything else opens the writer connection.
 ///
-/// Supported: no database at all (fresh install) and `schema_version=2`.
+/// Supported: no database at all (fresh install), `schema_version=2` (migrated
+/// to the VK registry by `ensure_vk_registry`) and `schema_version=3`.
 /// A database with a different or missing version, an unreadable one, or the
 /// retired JSON files without a database are all rejected. Retired JSON files
-/// next to a schema-2 database are harmless leftovers: warn and leave them be.
+/// next to a supported database are harmless leftovers: warn and leave them be.
 pub fn ensure_supported_database(config_dir: &Path) -> Result<()> {
     let database = config_dir.join(DATABASE_FILE);
     let retired: Vec<&str> = RETIRED_DATABASE_FILES
@@ -1507,7 +1754,7 @@ pub fn ensure_supported_database(config_dir: &Path) -> Result<()> {
         return Ok(());
     }
     match read_schema_version(config_dir) {
-        Ok(Some(version)) if version == SCHEMA_VERSION => {}
+        Ok(Some(version)) if version == 2 || version == SCHEMA_VERSION => {}
         Ok(Some(version)) => bail!(
             "неподдерживаемая версия базы данных: schema_version={version}, требуется \
              {SCHEMA_VERSION}. Сначала обновитесь до 2.5.2 командой `install.sh --force`, \
@@ -1709,6 +1956,15 @@ mod tests {
     }
 
     #[test]
+    fn ensure_supported_database_accepts_schema_three() {
+        let dir = temp_dir("support-schema-three");
+        seed_schema_version(&dir, 3);
+        super::ensure_supported_database(&dir).unwrap();
+        assert_eq!(read_schema_version(&dir).unwrap(), Some(3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn ensure_supported_database_accepts_fresh_install() {
         let dir = temp_dir("support-fresh-install");
         super::ensure_supported_database(&dir).unwrap();
@@ -1760,7 +2016,7 @@ mod tests {
         let error = super::ensure_supported_database(&dir)
             .expect_err("a database without schema_version must be refused")
             .to_string();
-        assert!(error.contains("schema_version=2"), "{error}");
+        assert!(error.contains("schema_version=3"), "{error}");
         assert!(error.contains("install.sh --force"), "{error}");
         assert_eq!(
             std::fs::read(dir.join("csqtt.db")).unwrap(),
@@ -2019,20 +2275,32 @@ mod tests {
     }
 
     #[test]
-    fn vk_access_token_and_clients_survive_database_restart() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("csqtt-vk-token-test-{unique}"));
-        let mut database = Database {
-            vk_access_token: "vk1.shared-token".to_owned(),
-            ..Database::default()
-        };
+    fn vk_registry_and_references_survive_database_restart() {
+        let directory = temp_dir("csqtt-vk-registry-roundtrip");
+        let mut database = Database::default();
+        database.vk_tokens.insert(
+            "vkt_shared".to_owned(),
+            super::VkToken {
+                id: "vkt_shared".to_owned(),
+                label: "Общий".to_owned(),
+                user_id: Some("100200300".to_owned()),
+                token: "vk1.shared-token".to_owned(),
+            },
+        );
+        database.groups.insert(
+            "g1".to_owned(),
+            super::ClientGroup {
+                id: "g1".to_owned(),
+                name: "Group".to_owned(),
+                token_id: Some("vkt_shared".to_owned()),
+                ..Default::default()
+            },
+        );
         database.passwords.insert(
             "client-password1".to_owned(),
             PasswordEntry {
                 name: "client".to_owned(),
+                token_id: Some("vkt_shared".to_owned()),
                 ..PasswordEntry::default()
             },
         );
@@ -2040,94 +2308,159 @@ mod tests {
         save_database(&directory, &database).expect("save database");
         let restored = load_database(&directory).expect("load database");
 
-        assert_eq!(restored.vk_access_token, "vk1.shared-token");
+        assert_eq!(restored.vk_tokens["vkt_shared"].token, "vk1.shared-token");
+        assert_eq!(
+            restored.vk_tokens["vkt_shared"].user_id.as_deref(),
+            Some("100200300")
+        );
+        assert_eq!(
+            restored.groups["g1"].token_id.as_deref(),
+            Some("vkt_shared")
+        );
+        assert_eq!(
+            restored.passwords["client-password1"].token_id.as_deref(),
+            Some("vkt_shared")
+        );
         assert_eq!(restored.passwords["client-password1"].name, "client");
         let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
-    fn vk_access_token_user_id_survives_database_restart() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("csqtt-vk-user-id-test-{unique}"));
-        let mut database = Database {
-            vk_access_token: "vk1.shared-token".to_owned(),
-            ..Database::default()
+    fn client_group_serializes_token_id_and_ignores_legacy_fields() {
+        let group = super::ClientGroup {
+            id: "g1".to_owned(),
+            name: "Group".to_owned(),
+            token_id: Some("vkt_1".to_owned()),
+            ..Default::default()
         };
-        assert_eq!(database.vk_access_token_user_id, "");
-        database.vk_access_token_user_id = "100200300".to_owned();
+        let encoded = serde_json::to_string(&group).unwrap();
+        assert!(encoded.contains("\"token_id\":\"vkt_1\""));
+        let decoded: super::ClientGroup = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.token_id.as_deref(), Some("vkt_1"));
 
-        save_database(&directory, &database).expect("save database");
-        let restored = load_database(&directory).expect("load database");
+        // a v2 export still carries the old alias; it is simply ignored here
+        let legacy: super::ClientGroup =
+            serde_json::from_str(r#"{"id":"g1","name":"Group","vk_token":"vk1.t"}"#).unwrap();
+        assert_eq!(legacy.token_id, None);
+    }
 
-        assert_eq!(restored.vk_access_token, "vk1.shared-token");
-        assert_eq!(restored.vk_access_token_user_id, "100200300");
+    #[test]
+    fn vk_registry_migration_assigns_and_dedupes_legacy_tokens() {
+        let directory = temp_dir("csqtt-vk-registry-migration");
+        {
+            let connection =
+                rusqlite::Connection::open(directory.join(super::DATABASE_FILE)).unwrap();
+            connection.execute_batch(super::DATABASE_SCHEMA).unwrap();
+            connection
+                .execute_batch(
+                    "INSERT INTO meta (key, value) VALUES ('schema_version', '2');
+                     INSERT INTO meta (key, value) VALUES ('vk_access_token', 'vk1.global');
+                     INSERT INTO meta (key, value)
+                         VALUES ('vk_access_token_user_id', '100');
+                     INSERT INTO client_groups (id, name) VALUES ('g_global', 'No token');
+                     INSERT INTO client_groups (id, name, vk_token, vk_token_user_id)
+                         VALUES ('g_group', 'Own token', 'vk1.group', '200');
+                     INSERT INTO client_groups (id, name, vk_token, vk_token_user_id)
+                         VALUES ('g_same', 'Same as global', 'vk1.global', '100');
+                     INSERT INTO passwords (password, name, group_id)
+                         VALUES ('root-client', 'Root', '');
+                     INSERT INTO passwords (password, name, group_id)
+                         VALUES ('group-client', 'Member', 'g_global');",
+                )
+                .unwrap();
+        }
+
+        let db = load_database(&directory).expect("load v2 database");
+
+        // one entry per (token, user_id): the global pair is reused by g_same.
+        assert_eq!(db.vk_tokens.len(), 2, "{:?}", db.vk_tokens);
+        let global = db
+            .vk_tokens
+            .values()
+            .find(|token| token.token == "vk1.global")
+            .expect("global entry");
+        assert_eq!(global.label, "Общий");
+        assert_eq!(global.user_id.as_deref(), Some("100"));
+        let group = db
+            .vk_tokens
+            .values()
+            .find(|token| token.token == "vk1.group")
+            .expect("group entry");
+        assert_eq!(group.user_id.as_deref(), Some("200"));
+
+        assert_eq!(
+            db.groups["g_global"].token_id.as_deref(),
+            Some(global.id.as_str()),
+            "a group without a token inherits the global entry"
+        );
+        assert_eq!(
+            db.groups["g_group"].token_id.as_deref(),
+            Some(group.id.as_str())
+        );
+        assert_eq!(
+            db.groups["g_same"].token_id.as_deref(),
+            Some(global.id.as_str()),
+            "the same (token, user_id) pair must reuse the existing entry"
+        );
+        assert_eq!(
+            db.passwords["root-client"].token_id.as_deref(),
+            Some(global.id.as_str()),
+            "a client without a group inherits the global entry"
+        );
+        assert_eq!(
+            db.passwords["group-client"].token_id, None,
+            "a client in a group inherits through the group, not directly"
+        );
+
+        let connection = rusqlite::Connection::open(directory.join(super::DATABASE_FILE)).unwrap();
+        let migrated: String = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'vk_registry_migrated'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(migrated, "1");
+        let version: String = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, "3");
+        drop(connection);
+
+        // The meta guard, not the legacy columns, makes the migration idempotent.
+        let reloaded = load_database(&directory).expect("reload migrated database");
+        assert_eq!(reloaded.vk_tokens.len(), 2);
+        assert_eq!(
+            reloaded.groups["g_group"].token_id.as_deref(),
+            Some(group.id.as_str())
+        );
         let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
-    fn client_group_vk_token_user_id_round_trips_and_defaults_to_none() {
-        let group = super::ClientGroup {
-            id: "g1".to_owned(),
-            name: "Group".to_owned(),
-            vk_token: Some("vk1.group-token".to_owned()),
-            vk_token_user_id: Some("123456".to_owned()),
-            ..Default::default()
-        };
-        let encoded = serde_json::to_string(&group).unwrap();
-        assert!(encoded.contains("\"vk_token_user_id\":\"123456\""));
-        let decoded: super::ClientGroup = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded.vk_token_user_id.as_deref(), Some("123456"));
-
-        // a backup written before the field existed carries no user id
-        let legacy: super::ClientGroup =
-            serde_json::from_str(r#"{"id":"g1","name":"Group","vk_token":"vk1.t"}"#).unwrap();
-        assert_eq!(legacy.vk_token_user_id, None);
-        assert_eq!(legacy.vk_token.as_deref(), Some("vk1.t"));
-    }
-
-    #[test]
-    fn client_group_vk_token_user_id_column_migration_is_idempotent() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let directory =
-            std::env::temp_dir().join(format!("csqtt-group-user-id-migration-test-{unique}"));
-        std::fs::create_dir_all(&directory).unwrap();
-        // the client_groups table as it shipped before vk_token_user_id existed
-        let connection = rusqlite::Connection::open(directory.join(super::DATABASE_FILE)).unwrap();
-        connection
-            .execute_batch(
-                "CREATE TABLE client_groups (
-                    id              TEXT PRIMARY KEY,
-                    name            TEXT NOT NULL,
-                    routing_rule_id TEXT NOT NULL DEFAULT '',
-                    workers         INTEGER,
-                    vk_token        TEXT,
-                    vk_hashes       TEXT
-                );
-                INSERT INTO client_groups (id, name) VALUES ('g1', 'legacy group');",
-            )
-            .unwrap();
-        drop(connection);
-
-        let mut first = load_database(&directory).expect("load old database");
-        assert_eq!(first.groups["g1"].vk_token_user_id, None);
-
-        // a second init on the migrated schema must not fail or recreate the column
-        let second = load_database(&directory).expect("second init on migrated schema");
-        assert_eq!(second.groups["g1"].vk_token_user_id, None);
-
-        first.groups.get_mut("g1").unwrap().vk_token_user_id = Some("777888999".to_owned());
-        save_database(&directory, &first).expect("save migrated database");
-        let third = load_database(&directory).expect("load migrated database");
-        assert_eq!(
-            third.groups["g1"].vk_token_user_id.as_deref(),
-            Some("777888999")
-        );
+    fn vk_registry_migration_ignores_an_empty_global_token() {
+        let directory = temp_dir("csqtt-vk-registry-empty-global");
+        {
+            let connection =
+                rusqlite::Connection::open(directory.join(super::DATABASE_FILE)).unwrap();
+            connection.execute_batch(super::DATABASE_SCHEMA).unwrap();
+            connection
+                .execute_batch(
+                    "INSERT INTO meta (key, value) VALUES ('schema_version', '2');
+                     INSERT INTO client_groups (id, name) VALUES ('g1', 'Empty');
+                     INSERT INTO passwords (password, name, group_id)
+                         VALUES ('root-client', 'Root', '');",
+                )
+                .unwrap();
+        }
+        let db = load_database(&directory).expect("load v2 database");
+        assert!(db.vk_tokens.is_empty());
+        assert_eq!(db.groups["g1"].token_id, None);
+        assert_eq!(db.passwords["root-client"].token_id, None);
         let _ = std::fs::remove_dir_all(directory);
     }
 
@@ -2340,7 +2673,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn client_group_vk_settings_persist_across_restarts() {
+    async fn client_group_token_reference_persists_across_restarts() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -2349,14 +2682,22 @@ mod tests {
         let persistence = DatabasePersistence::new(directory.clone()).unwrap();
         let mut db = Database::default();
         let group_id = "group-123".to_string();
+        db.vk_tokens.insert(
+            "vkt_group".to_owned(),
+            super::VkToken {
+                id: "vkt_group".to_owned(),
+                label: "Group token".to_owned(),
+                user_id: Some("100200300".to_owned()),
+                token: "vk1.a.group_custom_token".to_owned(),
+            },
+        );
         db.groups.insert(
             group_id.clone(),
             super::ClientGroup {
                 id: group_id.clone(),
                 name: "Test Group".to_string(),
                 workers: Some(99),
-                vk_token: Some("vk1.a.group_custom_token".to_string()),
-                vk_token_user_id: Some("100200300".to_string()),
+                token_id: Some("vkt_group".to_owned()),
                 routing_rule_id: String::new(),
             },
         );
@@ -2367,12 +2708,13 @@ mod tests {
         let restored_group = restored.groups.get(&group_id).expect("group should exist");
         assert_eq!(restored_group.name, "Test Group");
         assert_eq!(restored_group.workers, Some(99));
+        assert_eq!(restored_group.token_id.as_deref(), Some("vkt_group"));
         assert_eq!(
-            restored_group.vk_token.as_deref(),
-            Some("vk1.a.group_custom_token")
+            restored.vk_tokens["vkt_group"].token,
+            "vk1.a.group_custom_token"
         );
         assert_eq!(
-            restored_group.vk_token_user_id.as_deref(),
+            restored.vk_tokens["vkt_group"].user_id.as_deref(),
             Some("100200300")
         );
         let _ = std::fs::remove_dir_all(directory);

@@ -5,7 +5,6 @@ use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
-use serde::Deserialize;
 use serde::Serialize;
 
 pub(crate) fn url_encode(input: &str) -> String {
@@ -144,10 +143,10 @@ pub(crate) fn make_client_link(
     Ok(encrypt_csqtt_link(&payload))
 }
 
-/// The link for a stored `PasswordEntry`, built from the effective credentials
-/// its group resolves to. The entry no longer carries a per-client VK switch, so
-/// this is the same rule as `make_client_link`; the separate name stays for the
-/// call sites that already hold a stored entry.
+/// The link for a stored `PasswordEntry`, built from the entry's own `token_id`
+/// or the group's. The entry carries a per-client VK assignment, so this is not
+/// always the same as `make_client_link`; the separate name stays for the call
+/// sites that already hold a stored entry.
 #[inline]
 pub(crate) fn make_entry_link(
     host: &str,
@@ -187,8 +186,7 @@ pub(crate) async fn api_links_get(
             } else {
                 entry.dtls_port
             };
-            let (effective_token, effective_user_id) =
-                effective_vk_credentials(&entry.group_id, &db);
+            let (effective_token, effective_user_id) = resolved_credentials(entry, &db);
             let (link, link_error) = match make_entry_link(
                 &host,
                 client_peer_port,
@@ -214,48 +212,9 @@ pub(crate) async fn api_links_get(
     Json(list)
 }
 
-#[derive(Deserialize)]
-pub(crate) struct BatchVkRequest {
-    #[serde(default)]
-    pub(crate) vk_token: Option<String>,
-    #[serde(default)]
-    pub(crate) vk_token_user_id: Option<String>,
-}
-
-/// Sets the install-wide VK credentials. There is no per-client switch and no
-/// propagation step: every link resolves the token from its group, else from
-/// here, so one write is all this endpoint has to do.
-pub(crate) async fn api_links_batch_vk(
-    State(state): State<WebState>,
-    Json(request): Json<BatchVkRequest>,
-) -> Response {
-    let token = match request.vk_token {
-        Some(t) => match normalize_vk_access_token(&t) {
-            Ok(v) => Some(v),
-            Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
-        },
-        None => None,
-    };
-    let token_user_id = match request.vk_token_user_id.as_deref() {
-        Some(raw) => match normalize_vk_user_id(raw) {
-            Ok(user_id) => Some(user_id),
-            Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
-        },
-        None => None,
-    };
-    let revision = {
-        let mut db = state.app.db.write().await;
-        if let Some(ref t) = token {
-            db.vk_access_token = t.clone();
-        }
-        if let Some(user_id) = token_user_id {
-            db.vk_access_token_user_id = user_id.unwrap_or_default();
-        }
-        state.app.db_persistence.submit(db.clone())
-    };
-    if let Err(response) = wait_for_persistence(&state, revision).await {
-        return response;
-    }
-    let _ = refresh_credentials_report(&state).await;
-    Json(serde_json::json!({ "ok": true })).into_response()
+/// The old bulk "set the install-wide VK token" endpoint is gone: tokens are
+/// managed by the registry and assigned to clients/groups. It no longer writes
+/// the orphan `meta` column; callers get a 410 with the new location.
+pub(crate) async fn api_links_batch_vk(Json(_request): Json<serde_json::Value>) -> Response {
+    (StatusCode::GONE, VK_REGISTRY_HINT).into_response()
 }

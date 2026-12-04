@@ -19,28 +19,6 @@
         </div>
     </dialog>
 
-    <dialog id="vkTokenSettingsDlg">
-        <h2 style="font-size: 20px; margin-bottom: 16px;">Настройка VK токенов</h2>
-        <p style="color: var(--text-muted); font-size: 14px; line-height: 1.6; margin: 0 0 18px;">Общий VK токен используется всеми ссылками, у которых нет токена группы. Токен группы имеет приоритет над общим. Персонального переключателя VK у клиента нет: без эффективного токена (группового или общего) ссылка не создаётся.</p>
-        <div class="vk-token-paired-card">
-            <div class="input-group" style="margin-bottom: 0;">
-                <label for="vkTokenSettingsInput">Бессрочный VK токен</label>
-                <input id="vkTokenSettingsInput" type="password" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="Вставьте VK токен...">
-            </div>
-            <div class="vk-token-companion-field">
-                <div class="input-group" style="margin-bottom: 0;">
-                    <label for="vkTokenUserIdInput">VK user id (рекомендуется)</label>
-                    <input id="vkTokenUserIdInput" inputmode="numeric" maxlength="20" autocomplete="off" spellcheck="false" placeholder="например, 123456789">
-                    <div class="field-hint">Без него владелец звонков определяется по отпечатку токена и теряется при его перевыпуске.</div>
-                </div>
-            </div>
-        </div>
-        <div class="dlg-actions" style="margin-top: 20px;">
-            <button class="btn btn-ghost" style="color: var(--danger);" onclick="clearVkTokenSettings()">Очистить</button>
-            <button class="btn btn-primary" onclick="saveVkTokenSettings()">Сохранить</button>
-        </div>
-    </dialog>
-
     <dialog id="profileDlg">
         <h2 id="profileDlgTitle" style="font-size: 18px; margin-bottom: 18px;">Новый профиль</h2>
         <div class="input-group"><label for="profileDlgName">Имя</label><input id="profileDlgName" maxlength="64" placeholder="3x-ui VLESS"></div>

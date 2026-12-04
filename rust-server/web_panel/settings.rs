@@ -42,8 +42,9 @@ pub(crate) async fn settings_get(State(state): State<WebState>) -> impl IntoResp
         "dns_primary": primary,
         "dns_secondary": secondary,
         "auto_restart_interval_hours": db.auto_restart_interval_hours(),
-        "vk_token": db.vk_access_token,
-        "vk_token_user_id": db.vk_access_token_user_id,
+        // The token moved to the registry; the secret is never returned here.
+        "vk_token": "",
+        "vk_token_user_id": "",
         "peer_port": state.app.listen.port()
     }))
 }
@@ -84,20 +85,19 @@ pub(crate) async fn settings_post(
         )
             .into_response();
     }
-    let requested_vk_access_token = match request.vk_token {
-        Some(token) => match normalize_vk_access_token(&token) {
-            Ok(token) => Some(token),
-            Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
-        },
-        None => None,
-    };
-    let requested_vk_access_token_user_id = match request.vk_token_user_id.as_deref() {
-        Some(raw) => match normalize_vk_user_id(raw) {
-            Ok(user_id) => Some(user_id),
-            Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
-        },
-        None => None,
-    };
+    // Empty/absent legacy fields are a no-op for an old panel; a real token is
+    // refused so nobody believes the install-wide credential was changed.
+    let legacy_token_present = request
+        .vk_token
+        .as_deref()
+        .is_some_and(|token| !token.trim().is_empty())
+        || request
+            .vk_token_user_id
+            .as_deref()
+            .is_some_and(|user_id| !user_id.trim().is_empty());
+    if legacy_token_present {
+        return (StatusCode::BAD_REQUEST, VK_REGISTRY_HINT).into_response();
+    }
     let requested_auto_restart_interval = request.auto_restart_interval_hours;
     let (revision, applied_dns) = {
         let mut db = state.app.db.write().await;
@@ -110,12 +110,6 @@ pub(crate) async fn settings_post(
         }
         if let Some(hours) = requested_auto_restart_interval {
             db.set_auto_restart_interval_hours(hours);
-        }
-        if let Some(token) = requested_vk_access_token {
-            db.vk_access_token = token;
-        }
-        if let Some(user_id) = requested_vk_access_token_user_id {
-            db.vk_access_token_user_id = user_id.unwrap_or_default();
         }
         (state.app.db_persistence.submit(db.clone()), applied_dns)
     };

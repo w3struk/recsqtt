@@ -74,68 +74,53 @@ async fn settings_post_ignores_legacy_main_password() {
 }
 
 #[tokio::test]
-async fn settings_post_saves_and_clears_vk_token_user_id() {
-    let fixture = Fixture::new(Database::default()).await;
-    let response = fixture
-        .request(
-            "POST",
-            "/api/settings",
-            br#"{"vk_token":"vk1.token","vk_token_user_id":"123456"}"#.to_vec(),
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    {
-        let db = fixture.app.db.read().await;
-        assert_eq!(db.vk_access_token, "vk1.token");
-        assert_eq!(db.vk_access_token_user_id, "123456");
-    }
-
+async fn settings_get_never_returns_the_registry_secret() {
+    let mut db = Database::default();
+    db.vk_tokens.insert(
+        "vkt_secret".to_owned(),
+        model::VkToken {
+            id: "vkt_secret".to_owned(),
+            label: "Secret".to_owned(),
+            user_id: Some("123456".to_owned()),
+            token: "vk1.super-secret".to_owned(),
+        },
+    );
+    let fixture = Fixture::new(db).await;
     let response = fixture.request("GET", "/api/settings", Vec::new()).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let settings: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(settings["vk_token"], "vk1.token");
-    assert_eq!(settings["vk_token_user_id"], "123456");
-
-    // an explicitly empty id clears the stored value but keeps the token
-    let response = fixture
-        .request(
-            "POST",
-            "/api/settings",
-            br#"{"vk_token_user_id":""}"#.to_vec(),
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    {
-        let db = fixture.app.db.read().await;
-        assert_eq!(db.vk_access_token, "vk1.token");
-        assert_eq!(db.vk_access_token_user_id, "");
-    }
+    assert_eq!(settings["vk_token"], "");
+    assert_eq!(settings["vk_token_user_id"], "");
+    assert!(!String::from_utf8_lossy(&body).contains("vk1.super-secret"));
 }
 
 #[tokio::test]
-async fn invalid_vk_user_id_is_rejected_without_partial_write() {
+async fn settings_rejects_non_empty_legacy_token_with_a_registry_hint() {
     let fixture = Fixture::new(Database::default()).await;
-    let response = fixture
-        .request(
-            "POST",
-            "/api/settings",
-            br#"{"vk_token":"vk1.old","vk_token_user_id":"777"}"#.to_vec(),
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
     let before = fixture.snapshots().await;
 
-    let response = fixture
-        .request(
-            "POST",
-            "/api/settings",
-            br#"{"vk_token":"vk1.new","vk_token_user_id":"12a45"}"#.to_vec(),
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    for body in [
+        br#"{"vk_token":"vk1.new"}"#.to_vec(),
+        br#"{"vk_token_user_id":"777"}"#.to_vec(),
+        br#"{"vk_token":"vk1.new","vk_token_user_id":"777"}"#.to_vec(),
+    ] {
+        let response = fixture.request("POST", "/api/settings", body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let text =
+            String::from_utf8_lossy(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .into_owned();
+        assert_eq!(text, crate::web_panel::VK_REGISTRY_HINT);
+    }
     assert_eq!(fixture.snapshots().await, before);
-    let db = fixture.app.db.read().await;
-    assert_eq!(db.vk_access_token, "vk1.old");
-    assert_eq!(db.vk_access_token_user_id, "777");
+
+    // Empty or absent legacy fields stay a no-op for an old panel.
+    for body in [
+        br#"{"vk_token":"","vk_token_user_id":""}"#.to_vec(),
+        br#"{"dns_provider":"cloudflare"}"#.to_vec(),
+    ] {
+        let response = fixture.request("POST", "/api/settings", body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    assert!(fixture.app.db.read().await.vk_tokens.is_empty());
 }

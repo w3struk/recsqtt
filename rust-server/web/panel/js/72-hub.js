@@ -1,6 +1,51 @@
         let currentHubFilterQuery = '';
         const hubSelectedPasswords = new Set();
 
+        let vkTokensCache = [];
+        let vkTokensLoaded = false;
+        let vkTokensLoading = null;
+        let editingVkTokenId = null;
+
+        async function ensureVkTokensLoaded(force = false) {
+            if (!force && vkTokensLoaded) return vkTokensCache;
+            if (vkTokensLoading) return vkTokensLoading;
+            vkTokensLoading = (async () => {
+                try {
+                    const r = await api('/api/vk-tokens');
+                    if (r.ok) {
+                        vkTokensCache = await r.json() || [];
+                        vkTokensLoaded = true;
+                    }
+                } catch (e) {
+                    // Network errors are already surfaced by api(); keep the
+                    // cached registry so the dialogs still open.
+                }
+                return vkTokensCache;
+            })();
+            try {
+                return await vkTokensLoading;
+            } finally {
+                vkTokensLoading = null;
+            }
+        }
+
+        function vkTokenDisplay(id) {
+            const token = (vkTokensCache || []).find(t => t.id === id);
+            if (!token) return '';
+            return (token.label || 'VK-токен') + (token.preview ? ' · ' + token.preview : '');
+        }
+
+        function vkTokenOptionsHtml(selectedId, emptyLabel) {
+            const options = [`<option value="">${esc(emptyLabel)}</option>`];
+            for (const token of (vkTokensCache || [])) {
+                const label = (token.label || 'VK-токен')
+                    + (token.preview ? ' · ' + token.preview : '')
+                    + (token.user_id ? ' · uid ' + token.user_id : '');
+                options.push(`<option value="${esc(token.id)}"${token.id === selectedId ? ' selected' : ''}>${esc(label)}</option>`);
+            }
+            return options.join('');
+        }
+
         function handleHubSearch(val) {
             currentHubFilterQuery = (val || '').trim();
             const clearBtn = document.getElementById('hubSearchClearBtn');
@@ -17,7 +62,7 @@
             renderHubClientsList();
         }
 
-        function openLinksAndTokensDlg() {
+        async function openLinksAndTokensDlg() {
             hubSelectedPasswords.clear();
             currentHubFilterQuery = '';
             const searchInput = document.getElementById('hubSearchInput');
@@ -25,74 +70,153 @@
             const clearBtn = document.getElementById('hubSearchClearBtn');
             if (clearBtn) clearBtn.style.display = 'none';
 
-            const tokenInput = document.getElementById('hubVkTokenInput');
-            if (tokenInput) tokenInput.value = sharedVkToken || '';
-            const userIdInput = document.getElementById('hubVkUserIdInput');
-            if (userIdInput) userIdInput.value = sharedVkUserId || '';
             const workersInput = document.getElementById('hubWorkersInput');
             if (workersInput) workersInput.value = '0';
             const selectAll = document.getElementById('hubSelectAll');
             if (selectAll) selectAll.checked = false;
+
+            editingVkTokenId = null;
+            await ensureVkTokensLoaded(true);
+            renderVkTokensList();
             renderHubClientsList();
             updateHubSelectedCount();
             document.getElementById('linksAndTokensDlg').showModal();
         }
 
-        async function autoSaveHubVkToken() {
-            const input = document.getElementById('hubVkTokenInput');
-            const token = input ? input.value.trim() : '';
-            if (token && (/\s/.test(token) || token.length > 4096)) return false;
-            if (token === sharedVkToken) return true;
-            const r = await api('/api/settings', {
-                method: 'POST',
-                body: JSON.stringify({ vk_token: token })
-            });
-            if (r.ok) {
-                sharedVkToken = token;
-                renderHubClientsList();
-                return true;
+        function renderVkTokensList() {
+            const container = document.getElementById('vkTokensList');
+            if (!container) return;
+            if (!vkTokensCache.length) {
+                container.innerHTML = '<div style="color: var(--text-muted); font-size: 13px; padding: 8px 0;">В реестре пока нет токенов. Добавьте первый ниже.</div>';
+                return;
             }
-            return false;
+            container.innerHTML = vkTokensCache.map(token => {
+                if (editingVkTokenId === token.id) {
+                    return `
+                    <div style="background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px;">
+                        <div class="hub-field-row" style="flex-wrap: wrap;">
+                            <input id="vkTokenEditLabel" class="hub-field-input" maxlength="64" value="${esc(token.label || '')}" placeholder="Название">
+                            <input id="vkTokenEditToken" class="hub-field-input" type="password" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="Новый токен (пусто = не менять)">
+                            <input id="vkTokenEditUserId" class="hub-field-input" inputmode="numeric" maxlength="20" autocomplete="off" spellcheck="false" value="${esc(token.user_id || '')}" placeholder="VK user id (пусто = сбросить)">
+                        </div>
+                        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
+                            <button class="btn btn-ghost" onclick="cancelEditVkToken()">Отмена</button>
+                            <button class="btn btn-primary" onclick="saveVkTokenEntry('${esc(token.id)}')">Сохранить</button>
+                        </div>
+                    </div>`;
+                }
+                return `
+                <div style="background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                    <div style="min-width: 0;">
+                        <div style="font-weight: 600; font-size: 14px; color: var(--text-main); overflow-wrap: anywhere;">${esc(token.label || 'VK-токен')}</div>
+                        <div style="font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere;">${esc(token.preview || '')} · user id: ${token.user_id ? esc(token.user_id) : '—'}</div>
+                    </div>
+                    <div style="display: flex; gap: 8px; flex-shrink: 0;">
+                        <button class="btn btn-ghost" onclick="startEditVkToken('${esc(token.id)}')">Изменить</button>
+                        <button class="btn btn-ghost" style="color: var(--danger);" onclick="deleteVkTokenEntry('${esc(token.id)}')">Удалить</button>
+                    </div>
+                </div>`;
+            }).join('');
         }
 
-        async function autoSaveHubVkUserId() {
-            const input = document.getElementById('hubVkUserIdInput');
-            const userId = input ? input.value.trim() : '';
-            if (userId && !/^[0-9]{1,20}$/.test(userId)) {
-                showToast('VK user id: только цифры, до 20 символов', 'error');
-                if (input) input.value = sharedVkUserId || '';
+        function startEditVkToken(id) {
+            editingVkTokenId = id;
+            renderVkTokensList();
+            document.getElementById('vkTokenEditLabel')?.focus();
+        }
+
+        function cancelEditVkToken() {
+            editingVkTokenId = null;
+            renderVkTokensList();
+        }
+
+        function validateVkTokenForm(label, token, userId) {
+            if (!label) {
+                showToast('Укажите название токена', 'error');
                 return false;
             }
-            if (userId === sharedVkUserId) return true;
-            const r = await api('/api/settings', {
-                method: 'POST',
-                body: JSON.stringify({ vk_token_user_id: userId })
-            });
-            if (r.ok) {
-                sharedVkUserId = userId;
-                return true;
+            if (label.length > 64) {
+                showToast('Название токена должно быть короче 65 символов', 'error');
+                return false;
             }
-            return false;
+            if (token && (/\s/.test(token) || token.length > 4096)) {
+                showToast('VK токен не должен содержать пробелы и должен быть короче 4097 символов', 'error');
+                return false;
+            }
+            if (userId && !/^[0-9]{1,20}$/.test(userId)) {
+                showToast('VK user id: только цифры, до 20 символов', 'error');
+                return false;
+            }
+            return true;
         }
 
-        async function applyHubVkTokenDirect() {
-            const input = document.getElementById('hubVkTokenInput');
-            const token = input ? input.value.trim() : '';
+        async function createVkTokenEntry() {
+            const label = (document.getElementById('vkTokenNewLabel')?.value || '').trim();
+            const token = (document.getElementById('vkTokenNewToken')?.value || '').trim();
+            const userId = (document.getElementById('vkTokenNewUserId')?.value || '').trim();
             if (!token) {
-                showToast("Введите VK токен", "error");
+                showToast('Введите VK токен', 'error');
                 return;
             }
-            if (/\s/.test(token) || token.length > 4096) {
-                showToast("VK токен не должен содержать пробелы и должен быть короче 4097 символов", "error");
+            if (!validateVkTokenForm(label, token, userId)) return;
+
+            const r = await api('/api/vk-tokens', {
+                method: 'POST',
+                body: JSON.stringify({ label: label, token: token, user_id: userId || null })
+            });
+            if (!r.ok) {
+                showToast(await r.text(), 'error');
                 return;
             }
-            if (!(await autoSaveHubVkToken())) {
-                showToast("Не удалось сохранить VK токен", "error");
-                return;
-            }
+            document.getElementById('vkTokenNewLabel').value = '';
+            document.getElementById('vkTokenNewToken').value = '';
+            document.getElementById('vkTokenNewUserId').value = '';
+            await ensureVkTokensLoaded(true);
+            renderVkTokensList();
             await loadClients();
             renderHubClientsList();
-            showToast("Общий VK токен применён");
+            showToast('Токен добавлен');
+        }
+
+        async function saveVkTokenEntry(id) {
+            const label = (document.getElementById('vkTokenEditLabel')?.value || '').trim();
+            const token = (document.getElementById('vkTokenEditToken')?.value || '').trim();
+            const userId = (document.getElementById('vkTokenEditUserId')?.value || '').trim();
+            if (!validateVkTokenForm(label, token, userId)) return;
+
+            const payload = { label: label, user_id: userId };
+            if (token) payload.token = token;
+            const r = await api('/api/vk-tokens/' + encodeURIComponent(id), {
+                method: 'PUT',
+                body: JSON.stringify(payload)
+            });
+            if (!r.ok) {
+                showToast(await r.text(), 'error');
+                return;
+            }
+            editingVkTokenId = null;
+            await ensureVkTokensLoaded(true);
+            renderVkTokensList();
+            await loadClients();
+            renderHubClientsList();
+            showToast('Токен сохранён');
+        }
+
+        async function deleteVkTokenEntry(id) {
+            const token = (vkTokensCache || []).find(t => t.id === id);
+            const name = token ? (token.label || 'VK-токен') : 'VK-токен';
+            if (!confirm(`Удалить токен «${name}»? Назначения клиентов и групп будут сняты.`)) return;
+            const r = await api('/api/vk-tokens/' + encodeURIComponent(id), { method: 'DELETE' });
+            if (!r.ok) {
+                showToast(await r.text(), 'error');
+                return;
+            }
+            if (editingVkTokenId === id) editingVkTokenId = null;
+            await ensureVkTokensLoaded(true);
+            renderVkTokensList();
+            await loadClients();
+            renderHubClientsList();
+            showToast('Токен удалён');
         }
 
         async function applyHubWorkersDirect() {
