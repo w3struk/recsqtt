@@ -458,7 +458,7 @@ Android и ждёт ответа до 60 с; ждёт при этом тольк
 `web_cert.pem`/`web_key.pem` в config-dir: отсутствующая пара генерируется self-signed через `rcgen` при первом
 старте, неполная — отказ старта, перезагрузка по `SIGUSR1`. Разметка, стили и скрипты лежат файлами
 в `rust-server/web/**` (разделы `panel/html/*`, стили `panel/css/*`, скрипты `panel/js/*`) и собираются
-в константы `PANEL_HTML`, `LOGIN_HTML`, `CLIENT_SUB_HTML`, `GROUP_SUB_HTML` модулем
+в константы `PANEL_HTML`, `LOGIN_HTML`, `CLIENT_SUB_HTML` модулем
 `rust-server/web_assets.rs` на этапе компиляции (`include_str!`/`concat!`): в бинарнике внешних
 файлов нет, а `panel/index.html` остаётся скелетом с маркерами, которые `assemble_panel` заменяет
 блоками при первом рендере. Скрипты попадают в один `<script>`, поэтому глобальная область у них общая.
@@ -473,8 +473,7 @@ Android и ждёт ответа до 60 с; ждёт при этом тольк
   `/api/template-domains`, `/api/template-ips`, `/api/preset-apps`, `/api/settings`, `/api/logs`, `/api/export`,
   `/api/import`, `/api/reboot` и batch-операции; в панели — окно «Документация REST API» (`X-API-Key`/`Bearer`,
   вкладки «Клиенты», «Группы», «Подписки», «Маршрутизация», «Система»); capability-страница
-  подписки `/{sub_uuid}/sub` — по UUID без логина панели. Публичные страницы подписки (клиентская
-  и групповая) несут только токен своей группы; общий `vk_access_token` по UUID не отдаётся никогда.
+  подписки `/{sub_uuid}/sub` — по UUID без логина панели. Публичная страница подписки клиента несёт только токен своей группы; общий `vk_access_token` по UUID не отдаётся никогда.
 - **QR и `csqtt://`.** `make_client_link` собирает
   `connect?v=2&host=...&peer=...&password=...&token=...&user_id=...`; payload шифруется AES-256-GCM с ключом
   из `CSQTT_CIPHER_KEY_SEED` и кодируется base64url (`csqtt://<base64>`); QR рисует `qrcode.min.js`, ссылки
@@ -497,7 +496,7 @@ Android и ждёт ответа до 60 с; ждёт при этом тольк
   `/{secret}/`; страницы подписки берут иконки и `qrcode.min.js` из своего `/{uuid}/`, и неизвестный UUID
   отвечает так же, как отсутствующий маршрут.
   Ответы получают `nosniff`, `X-Frame-Options: DENY`, CSP, HSTS `max-age=15552000`; HTML панели — `no-store`;
-  имена и JSON в страницах подписок экранируются (`html_escape`, `js_json_embed`).
+  имена в страницах подписок экранируются (`html_escape`).
 
 ## Развёртывание, TLS и обслуживание
 

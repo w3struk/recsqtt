@@ -74,7 +74,6 @@ const PANEL_JS: &str = concat!(
 const PANEL_HTML_TEMPLATE: &str = include_str!("web/panel/index.html");
 const LOGIN_HTML_TEMPLATE: &str = include_str!("web/login.html");
 const CLIENT_SUB_HTML_TEMPLATE: &str = include_str!("web/client_sub.html");
-const GROUP_SUB_HTML_TEMPLATE: &str = include_str!("web/group_sub.html");
 
 /// Маркер в шаблоне панели и блок, который его замещает.
 struct PanelPart {
@@ -186,8 +185,6 @@ pub static LOGIN_HTML: LazyLock<String> =
     LazyLock::new(|| expand_theme_tokens(LOGIN_HTML_TEMPLATE));
 pub static CLIENT_SUB_HTML: LazyLock<String> =
     LazyLock::new(|| expand_theme_tokens(CLIENT_SUB_HTML_TEMPLATE));
-pub static GROUP_SUB_HTML: LazyLock<String> =
-    LazyLock::new(|| expand_theme_tokens(GROUP_SUB_HTML_TEMPLATE));
 pub static PANEL_HTML: LazyLock<String> = LazyLock::new(assemble_panel);
 
 #[cfg(test)]

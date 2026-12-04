@@ -55,10 +55,6 @@ pub(crate) fn panel_router(app: Arc<App>) -> Router {
         .route("/api/groups", get(groups_get).post(groups_create))
         .route("/api/groups/{id}", put(groups_update).delete(groups_delete))
         .route(
-            "/api/groups/{id}/sub-link/regenerate",
-            post(group_sub_link_regenerate),
-        )
-        .route(
             "/api/routing-rules",
             get(routing_rules_get)
                 .post(routing_rules_create)
@@ -154,11 +150,6 @@ pub(crate) fn panel_router(app: Arc<App>) -> Router {
         .route("/{uuid}/sub.json", get(client_sub_json))
         .route("/api/sub/{uuid}", get(client_sub_json))
         .route("/api/sub/{uuid}/", get(client_sub_json))
-        .route("/{uuid}/sub-group", get(group_sub_page))
-        .route("/{uuid}/sub-group/", get(group_sub_page))
-        .route("/{uuid}/sub-group.json", get(group_sub_json))
-        .route("/api/sub-group/{uuid}", get(group_sub_json))
-        .route("/api/sub-group/{uuid}/", get(group_sub_json))
         .route("/{uuid}/pwa-icon.svg", get(sub_pwa_icon))
         .route("/{uuid}/pwa-icon-192.png", get(sub_pwa_icon_192))
         .route("/{uuid}/pwa-icon-512.png", get(sub_pwa_icon_512))

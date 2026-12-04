@@ -455,7 +455,7 @@ pub(crate) async fn is_valid_secret_path(raw_path: &str, app: &Arc<App>) -> bool
 
     let trimmed = normalized.trim_matches('/');
     let first_segment = trimmed.split('/').next().unwrap_or("");
-    known_sub_uuid(app, first_segment).await.is_some()
+    known_sub_uuid(app, first_segment).await
 }
 
 impl<S> axum_server::accept::Accept<tokio::net::TcpStream, S> for DualAcceptor

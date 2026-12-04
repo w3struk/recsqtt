@@ -113,7 +113,7 @@ async fn group_create_without_a_token_ignores_the_user_id() {
 }
 
 #[tokio::test]
-async fn group_update_set_and_clear_vk_token_controls_group_subscription() {
+async fn group_update_set_and_clear_vk_token_controls_client_subscription() {
     let fixture = Fixture::new(Database::default()).await;
     let response = fixture
         .request("POST", "/api/groups", br#"{"name":"Sub group"}"#.to_vec())
@@ -122,7 +122,6 @@ async fn group_update_set_and_clear_vk_token_controls_group_subscription() {
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let group: Value = serde_json::from_slice(&body).unwrap();
     let group_id = group["id"].as_str().unwrap().to_owned();
-    let group_uuid = group["sub_uuid"].as_str().unwrap().to_owned();
     assert_eq!(group["has_group_vk_token"], false);
 
     // A client cannot be created before the group has an effective token.
@@ -161,15 +160,18 @@ async fn group_update_set_and_clear_vk_token_controls_group_subscription() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let client: Value = serde_json::from_slice(&body).unwrap();
+    let client_sub_uuid = client["sub_uuid"].as_str().unwrap().to_owned();
 
     let response = fixture
-        .request("GET", &format!("/{group_uuid}/sub-group"), Vec::new())
+        .request("GET", &format!("/{client_sub_uuid}/sub"), Vec::new())
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert!(
         !String::from_utf8_lossy(&body).is_empty(),
-        "the group subscription page must render"
+        "the client subscription page must render"
     );
 
     // Clearing the token must also clear the paired user id and make the
@@ -198,7 +200,7 @@ async fn group_update_set_and_clear_vk_token_controls_group_subscription() {
     assert_eq!(list[0]["vk_token_preview"], "");
 
     let response = fixture
-        .request("GET", &format!("/{group_uuid}/sub-group"), Vec::new())
+        .request("GET", &format!("/{client_sub_uuid}/sub"), Vec::new())
         .await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert_eq!(

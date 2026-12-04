@@ -1,6 +1,5 @@
 use super::support::*;
 use crate::web_assets::CLIENT_SUB_HTML;
-use crate::web_assets::GROUP_SUB_HTML;
 use crate::web_assets::LOGIN_HTML;
 use crate::web_assets::PANEL_HTML;
 use crate::web_assets::THEME_TOKENS;
@@ -139,7 +138,6 @@ fn theme_tokens_are_identical_across_all_documents() {
     let documents = [
         ("LOGIN_HTML", LOGIN_HTML.as_str()),
         ("CLIENT_SUB_HTML", CLIENT_SUB_HTML.as_str()),
-        ("GROUP_SUB_HTML", GROUP_SUB_HTML.as_str()),
         ("PANEL_HTML", PANEL_HTML.as_str()),
     ];
     for (name, document) in documents {

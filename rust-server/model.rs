@@ -26,8 +26,6 @@ pub struct ClientGroup {
     pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub routing_rule_id: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub sub_uuid: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workers: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -891,14 +889,6 @@ fn ensure_client_group_columns(connection: &Connection) -> Result<()> {
         .context("read client_groups schema")?
         .collect::<std::result::Result<Vec<_>, _>>()
         .context("collect client_groups schema")?;
-    if !columns.iter().any(|column| column == "sub_uuid") {
-        connection
-            .execute(
-                "ALTER TABLE client_groups ADD COLUMN sub_uuid TEXT NOT NULL DEFAULT ''",
-                [],
-            )
-            .context("add sub_uuid column")?;
-    }
     if !columns.iter().any(|column| column == "workers") {
         connection
             .execute("ALTER TABLE client_groups ADD COLUMN workers INTEGER", [])
@@ -1109,12 +1099,11 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
     {
         let mut insert = transaction
             .prepare(
-                "INSERT INTO client_groups (id, name, routing_rule_id, sub_uuid, workers, vk_token, vk_token_user_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO client_groups (id, name, routing_rule_id, workers, vk_token, vk_token_user_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     routing_rule_id = excluded.routing_rule_id,
-                    sub_uuid = excluded.sub_uuid,
                     workers = excluded.workers,
                     vk_token = excluded.vk_token,
                     vk_token_user_id = excluded.vk_token_user_id",
@@ -1126,7 +1115,6 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
                     group.id,
                     group.name,
                     group.routing_rule_id,
-                    group.sub_uuid,
                     group.workers.map(|w| w as i64),
                     group.vk_token.as_deref(),
                     group.vk_token_user_id.as_deref(),
@@ -1380,31 +1368,26 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
     }
     {
         let mut select = connection
-            .prepare("SELECT id, name, routing_rule_id, sub_uuid, workers, vk_token, vk_token_user_id FROM client_groups")
+            .prepare("SELECT id, name, routing_rule_id, workers, vk_token, vk_token_user_id FROM client_groups")
             .context("prepare client_groups select")?;
         let mut rows = select.query([]).context("read client_groups")?;
         while let Some(row) = rows.next()? {
             let id: String = row.get(0).context("read group id")?;
             let name: String = row.get(1).context("read group name")?;
             let routing_rule_id: String = row.get(2).unwrap_or_default();
-            let mut sub_uuid: String = row.get(3).unwrap_or_default();
-            if sub_uuid.trim().is_empty() {
-                sub_uuid = random_uuid_v4();
-            }
             let workers: Option<u32> = row
-                .get::<_, Option<i64>>(4)
+                .get::<_, Option<i64>>(3)
                 .ok()
                 .flatten()
                 .and_then(|w| (3..=100).contains(&w).then_some(w as u32));
-            let vk_token: Option<String> = row.get(5).ok().flatten();
-            let vk_token_user_id: Option<String> = row.get(6).ok().flatten();
+            let vk_token: Option<String> = row.get(4).ok().flatten();
+            let vk_token_user_id: Option<String> = row.get(5).ok().flatten();
             db.groups.insert(
                 id.clone(),
                 ClientGroup {
                     id,
                     name,
                     routing_rule_id,
-                    sub_uuid,
                     workers,
                     vk_token,
                     vk_token_user_id,
@@ -2371,7 +2354,6 @@ mod tests {
             super::ClientGroup {
                 id: group_id.clone(),
                 name: "Test Group".to_string(),
-                sub_uuid: "sub-uuid-789".to_string(),
                 workers: Some(99),
                 vk_token: Some("vk1.a.group_custom_token".to_string()),
                 vk_token_user_id: Some("100200300".to_string()),

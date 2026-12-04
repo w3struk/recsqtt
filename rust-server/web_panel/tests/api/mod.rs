@@ -155,11 +155,10 @@ impl Drop for Fixture {
 mod secret_path {
     use super::*;
     use crate::model::ClientGroup;
-    use crate::web_assets::{CLIENT_SUB_HTML, GROUP_SUB_HTML, LOGIN_HTML, PANEL_HTML};
+    use crate::web_assets::{CLIENT_SUB_HTML, LOGIN_HTML, PANEL_HTML};
 
     const SECRET: &str = "sup3rsecret";
     const SUB_UUID: &str = "capabilityuuid";
-    const GROUP_UUID: &str = "groupcapabilityuuid";
 
     async fn body_of(response: Response) -> String {
         String::from_utf8_lossy(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
@@ -188,7 +187,6 @@ mod secret_path {
             ClientGroup {
                 id: "group-1".to_owned(),
                 name: "Группа".to_owned(),
-                sub_uuid: GROUP_UUID.to_owned(),
                 vk_token: Some("vk1.group".to_owned()),
                 vk_token_user_id: Some("777".to_owned()),
                 ..Default::default()
@@ -258,7 +256,6 @@ mod secret_path {
             (format!("/{SUB_UUID}/pwa-icon.svg"), "<svg"),
             (format!("/{SUB_UUID}/pwa-icon-192.png"), "PNG"),
             (format!("/{SUB_UUID}/qrcode.min.js"), "var qrcode"),
-            (format!("/{GROUP_UUID}/qrcode.min.js"), "var qrcode"),
         ] {
             let response = target
                 .request_with_header("GET", &uri, "user-agent", "browser")
@@ -288,11 +285,6 @@ mod secret_path {
         for (uri, base) in [
             (format!("/{SUB_UUID}/sub"), format!("/{SUB_UUID}")),
             (format!("/{SUB_UUID}/sub/"), format!("/{SUB_UUID}")),
-            (format!("/{GROUP_UUID}/sub-group"), format!("/{GROUP_UUID}")),
-            (
-                format!("/{GROUP_UUID}/sub-group/"),
-                format!("/{GROUP_UUID}"),
-            ),
         ] {
             let response = target
                 .request_with_header("GET", &uri, "user-agent", "browser")
@@ -312,6 +304,34 @@ mod secret_path {
         }
     }
 
+    /// Групповых подписок больше нет: старый путь `/{uuid}/sub-group` уходит в
+    /// stealth-abort как неизвестный маршрут, а не отвечает 404.
+    #[tokio::test]
+    async fn removed_group_subscription_paths_stealth_abort() {
+        let target = Fixture::new_with_secret(db_with_capabilities(), SECRET).await;
+
+        let response = target
+            .request_with_header(
+                "GET",
+                "/deadbeefdeadbeef/sub-group",
+                "user-agent",
+                "browser",
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("x-csqtt-stealth-rst")
+                .and_then(|value| value.to_str().ok()),
+            Some("1")
+        );
+        assert!(
+            body_of(response).await.is_empty(),
+            "старый путь групповой подписки не должен отдавать тело"
+        );
+    }
+
     /// Публичная подписка не должна отдавать общий токен: UUID — это
     /// capability, и общий токен по нему получил бы любой, у кого есть ссылка.
     /// Без группового токена страница и JSON отвечают 409, даже когда общий
@@ -325,36 +345,31 @@ mod secret_path {
         assert_eq!(db.vk_access_token, "vk1.global");
         let target = Fixture::new_with_secret(db, SECRET).await;
 
-        for (uri, user_agent) in [
-            (format!("/{SUB_UUID}/sub"), "browser"),
-            (format!("/{GROUP_UUID}/sub-group"), "browser"),
-        ] {
-            let response = target
-                .request_with_header("GET", &uri, "user-agent", user_agent)
-                .await;
-            assert_eq!(response.status(), StatusCode::CONFLICT, "{uri}");
-            assert_eq!(
-                body_of(response).await,
-                crate::web_panel::SUBSCRIPTION_GROUP_TOKEN_REQUIRED,
-                "{uri}"
-            );
-        }
+        let uri = format!("/{SUB_UUID}/sub");
+        let response = target
+            .request_with_header("GET", &uri, "user-agent", "browser")
+            .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{uri}");
+        assert_eq!(
+            body_of(response).await,
+            crate::web_panel::SUBSCRIPTION_GROUP_TOKEN_REQUIRED,
+            "{uri}"
+        );
 
-        for uri in [format!("/{SUB_UUID}/json"), format!("/{GROUP_UUID}/json")] {
-            let response = target
-                .request_with_header("GET", &uri, "user-agent", "browser")
-                .await;
-            assert_eq!(response.status(), StatusCode::CONFLICT, "{uri}");
-            let body = body_of(response).await;
-            let value: Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(value["ok"], false, "{uri}");
-            assert_eq!(
-                value["error"],
-                crate::web_panel::SUBSCRIPTION_GROUP_TOKEN_REQUIRED,
-                "{uri}"
-            );
-            assert!(!body.contains("vk1.global"), "{uri} leaks the global token");
-        }
+        let uri = format!("/{SUB_UUID}/json");
+        let response = target
+            .request_with_header("GET", &uri, "user-agent", "browser")
+            .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{uri}");
+        let body = body_of(response).await;
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["ok"], false, "{uri}");
+        assert_eq!(
+            value["error"],
+            crate::web_panel::SUBSCRIPTION_GROUP_TOKEN_REQUIRED,
+            "{uri}"
+        );
+        assert!(!body.contains("vk1.global"), "{uri} leaks the global token");
     }
 
     /// Успешная подписка собирает ссылку из токена группы: общий `vk1.global`
@@ -363,23 +378,19 @@ mod secret_path {
     async fn subscriptions_embed_only_the_group_token() {
         let target = Fixture::new_with_secret(db_with_capabilities(), SECRET).await;
 
-        for uri in [format!("/{SUB_UUID}/json"), format!("/{GROUP_UUID}/json")] {
-            let response = target
-                .request_with_header("GET", &uri, "user-agent", "browser")
-                .await;
-            assert_eq!(response.status(), StatusCode::OK, "{uri}");
-            let body = body_of(response).await;
-            assert!(!body.contains("vk1.global"), "{uri} leaks the global token");
-            let value: Value = serde_json::from_str(&body).unwrap();
-            let link = match value.get("link").and_then(Value::as_str) {
-                Some(link) => link,
-                None => value["clients"][0]["link"].as_str().unwrap(),
-            };
-            let payload = crate::web_panel::decrypt_csqtt_link(link).expect("link must decrypt");
-            assert!(payload.contains("token=vk1.group"), "{uri}: {payload}");
-            assert!(payload.contains("user_id=777"), "{uri}: {payload}");
-            assert!(!payload.contains("vk1.global"), "{uri}: {payload}");
-        }
+        let uri = format!("/{SUB_UUID}/json");
+        let response = target
+            .request_with_header("GET", &uri, "user-agent", "browser")
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let body = body_of(response).await;
+        assert!(!body.contains("vk1.global"), "{uri} leaks the global token");
+        let value: Value = serde_json::from_str(&body).unwrap();
+        let link = value["link"].as_str().unwrap();
+        let payload = crate::web_panel::decrypt_csqtt_link(link).expect("link must decrypt");
+        assert!(payload.contains("token=vk1.group"), "{uri}: {payload}");
+        assert!(payload.contains("user_id=777"), "{uri}: {payload}");
+        assert!(!payload.contains("vk1.global"), "{uri}: {payload}");
     }
 
     /// Относительная ссылка на манифест разрешается только от пути со
@@ -442,24 +453,20 @@ mod secret_path {
             }
         }
 
-        for (name, document) in [
-            ("CLIENT_SUB_HTML", CLIENT_SUB_HTML.as_str()),
-            ("GROUP_SUB_HTML", GROUP_SUB_HTML.as_str()),
-        ] {
-            for asset in ["pwa-icon.svg", "qrcode.min.js"] {
-                assert!(
-                    document.contains(&format!("\"__ASSET_BASE__/{asset}\"")),
-                    "{name} не подставляет capability-базу для {asset}"
-                );
-                assert!(
-                    !document.contains(&format!("\"/{asset}\"")),
-                    "{name} ссылается на /{asset} из корня"
-                );
-                assert!(
-                    !document.contains(&format!("\"../{asset}\"")),
-                    "{name} использует относительный ../ — на ссылке без слэша он уходит в корень"
-                );
-            }
+        let (name, document) = ("CLIENT_SUB_HTML", CLIENT_SUB_HTML.as_str());
+        for asset in ["pwa-icon.svg", "qrcode.min.js"] {
+            assert!(
+                document.contains(&format!("\"__ASSET_BASE__/{asset}\"")),
+                "{name} не подставляет capability-базу для {asset}"
+            );
+            assert!(
+                !document.contains(&format!("\"/{asset}\"")),
+                "{name} ссылается на /{asset} из корня"
+            );
+            assert!(
+                !document.contains(&format!("\"../{asset}\"")),
+                "{name} использует относительный ../ — на ссылке без слэша он уходит в корень"
+            );
         }
     }
 }

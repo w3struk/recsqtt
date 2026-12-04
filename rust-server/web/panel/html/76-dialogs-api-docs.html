@@ -310,7 +310,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted);">
-                        Возвращает все группы: <code>id</code>, <code>name</code>, ограничение скорости <code>rate_limit_mbps</code>, привязанное правило <code>routing_rule_id</code>, постоянный <code>sub_uuid</code> групповой подписки и маскированный <code>vk_token_preview</code> (первые/последние символы токена).
+                        Возвращает все группы: <code>id</code>, <code>name</code>, ограничение скорости <code>rate_limit_mbps</code>, привязанное правило <code>routing_rule_id</code> и маскированный <code>vk_token_preview</code> (первые/последние символы токена).
                     </p>
                 </div>
             </div>
@@ -352,19 +352,6 @@
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--danger); font-weight: 500;">
                         Внимание: удаляет группу и безвозвратно удаляет всех входящих в неё клиентов.
-                    </p>
-                </div>
-            </div>
-
-            <div class="api-card">
-                <div class="api-card-header">
-                    <span class="api-method post">POST</span>
-                    <span class="api-path">/api/groups/{id}/sub-link/regenerate</span>
-                    <span class="api-desc">Перегенерация ссылки групповой подписки</span>
-                </div>
-                <div class="api-card-body">
-                    <p style="font-size: 12px; color: var(--text-muted);">
-                        Выпускает новый уникальный <code>sub_uuid</code> для групповой подписки <code>/{group_sub_uuid}/sub-group</code>. Ответ: <code>{ "ok": true, "sub_uuid": "..." }</code>.
                     </p>
                 </div>
             </div>
@@ -420,32 +407,6 @@
   "password": "p_abc123...",
   "link": "csqtt://connect?v=2&host=vpn.example.com&peer=46000&password=..."
 }</code></pre>
-                </div>
-            </div>
-
-            <div class="api-card">
-                <div class="api-card-header">
-                    <span class="api-method get">GET</span>
-                    <span class="api-path">/{group_sub_uuid}/sub-group</span>
-                    <span class="api-desc">Групповая страница подписок (HTML)</span>
-                </div>
-                <div class="api-card-body">
-                    <p style="font-size: 12px; color: var(--text-muted);">
-                        Публичная адаптивная страница для группы. Выводит всех активных клиентов группы в виде аккуратной сетки с QR-кодами, ссылками, кнопками копирования и быстрого подключения в reCSQTT. Если у группы нет собственного VK-токена, страница отвечает <code>409</code>: общий токен не выдаётся.
-                    </p>
-                </div>
-            </div>
-
-            <div class="api-card">
-                <div class="api-card-header">
-                    <span class="api-method get">GET</span>
-                    <span class="api-path">/{group_sub_uuid}/json</span>
-                    <span class="api-desc">Конфигурации клиентов группы (JSON)</span>
-                </div>
-                <div class="api-card-body">
-                    <p style="font-size: 12px; color: var(--text-muted);">
-                        Возвращает JSON-массив с параметрами подключения всех активных клиентов группы (также доступны алиасы <code>/{group_sub_uuid}/sub-group.json</code> и <code>/api/sub-group/{group_sub_uuid}</code>): <code>[{ "name": "...", "link": "csqtt://...", ... }]</code>. Без собственного VK-токена группы отвечает <code>409</code>; общий токен не раскрывается.
-                    </p>
                 </div>
             </div>
         </div>

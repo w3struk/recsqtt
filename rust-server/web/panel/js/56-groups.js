@@ -290,24 +290,6 @@
             }
         }
 
-        async function copyGroupSubLink(subUuid, btn) {
-            if (!subUuid) {
-                showToast("У группы нет ссылки подписки", "error");
-                return;
-            }
-            const url = window.location.origin + '/' + subUuid + '/sub-group';
-            if (await copyToClipboard(url)) {
-                if (btn) {
-                    btn.style.color = 'var(--primary)';
-                    btn.style.borderColor = 'var(--primary)';
-                    setTimeout(() => { btn.style.color = ''; btn.style.borderColor = ''; }, 1500);
-                }
-                showToast("Ссылка подписки группы скопирована");
-            } else {
-                showToast("Не удалось скопировать", "error");
-            }
-        }
-
         async function deleteCurrentGroup() {
             if (!window.currentViewingGroupId) return;
             if (!confirm("Удалить группу? Все ключи внутри этой группы также будут безвозвратно удалены.")) return;

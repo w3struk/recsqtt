@@ -179,14 +179,14 @@ pub(crate) async fn qrcode_js() -> Response {
 
 /// Ассеты страниц подписки отдаются только под `/{uuid}/`: в корне их больше
 /// нет, а неизвестный UUID обязан вести себя как отсутствующий маршрут, иначе
-/// перебор путей снова выдаёт наличие панели. Учитываются и клиентские, и
-/// групповые capability-UUID — на них ссылаются обе страницы подписки.
+/// перебор путей снова выдаёт наличие панели. Учитываются только клиентские
+/// capability-UUID.
 async fn sub_asset_denied(
     state: &WebState,
     uuid: &str,
     token: Option<Extension<Arc<StealthAbortController>>>,
 ) -> Option<Response> {
-    if known_sub_uuid(&state.app, uuid).await.is_some() {
+    if known_sub_uuid(&state.app, uuid).await {
         return None;
     }
     if let Some(Extension(controller)) = token {

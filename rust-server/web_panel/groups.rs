@@ -1,4 +1,3 @@
-use crate::model;
 use crate::model::ClientGroup;
 use crate::model::is_expired;
 use crate::model::now;
@@ -90,7 +89,6 @@ pub(crate) struct GroupInfo {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) routing_rule_id: String,
-    pub(crate) sub_uuid: String,
     pub(crate) vk_token_user_id: String,
     #[serde(default)]
     pub(crate) has_group_vk_token: bool,
@@ -122,7 +120,6 @@ pub(crate) async fn groups_get(State(state): State<WebState>) -> Response {
             id: group.id.clone(),
             name: group.name.clone(),
             routing_rule_id: group.routing_rule_id.clone(),
-            sub_uuid: group.sub_uuid.clone(),
             vk_token_user_id: group.vk_token_user_id.clone().unwrap_or_default(),
             has_group_vk_token: group_token.is_some(),
             vk_token_preview: group_token
@@ -181,7 +178,6 @@ pub(crate) async fn groups_create(
         id: id.clone(),
         name: name.to_string(),
         routing_rule_id: String::new(),
-        sub_uuid: model::random_uuid_v4(),
         workers: None,
         vk_token,
         vk_token_user_id,
@@ -197,7 +193,6 @@ pub(crate) async fn groups_create(
         "id": group.id,
         "name": group.name,
         "routing_rule_id": group.routing_rule_id,
-        "sub_uuid": group.sub_uuid,
         "has_group_vk_token": has_group_vk_token,
         "vk_token_preview": vk_token_preview,
         "vk_token_user_id": group.vk_token_user_id.clone().unwrap_or_default(),

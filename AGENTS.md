@@ -94,7 +94,7 @@ ssh-add -d ~/.ssh/id_ed25519              # убрать только этот �
 | `scripts/install.sh` | Публичный установщик на ~5.7k строк: скачивает серверный релиз и ставится на сервер вручную или one-liner'ом (режим systemd или docker). |
 | `scripts/bootstrap.sh` | Тонкий вход one-liner'а: резолвит тег (`releases/latest`), скачивает `install.sh` и `SHA256SUMS`, сверяет SHA-256 и запускает установщик с проброшенными аргументами. Публикуется ассетом рядом с `install.sh`. |
 | `rust-server/data/` | Фиксированные ассеты маршрутизации: `domains_ru.txt` (515 доменов) и `ips_ru.txt` (6 710 CIDR) + `SOURCES.md` с источниками. Подключены `include_str!` в `rust-server/routing_assets.rs`; клиент и приложение своих копий не содержат. |
-| `rust-server/web/` | Разметка, стили и скрипты панели: `panel/index.html` (73-строчный скелет с маркерами на каждую часть), `panel/html/*` (15 частей: шапка, разделы, группы диалогов), `panel/css/*` (21 файл по областям), `panel/js/*` (20 файлов по областям), `theme.css`, `login.html`, `client_sub.html`, `group_sub.html`, `vendor/qrcode.min.js`. Собираются в документы `rust-server/web_assets.rs` (`include_str!`/`concat!`); в рантайме с диска не читаются. |
+| `rust-server/web/` | Разметка, стили и скрипты панели: `panel/index.html` (73-строчный скелет с маркерами на каждую часть), `panel/html/*` (15 частей: шапка, разделы, группы диалогов), `panel/css/*` (21 файл по областям), `panel/js/*` (20 файлов по областям), `theme.css`, `login.html`, `client_sub.html`, `vendor/qrcode.min.js`. Собираются в документы `rust-server/web_assets.rs` (`include_str!`/`concat!`); в рантайме с диска не читаются. |
 
 ## Нативная часть: варианты и грабли
 
