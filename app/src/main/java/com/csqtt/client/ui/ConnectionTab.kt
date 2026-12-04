@@ -5,24 +5,29 @@ import android.net.VpnService
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -34,13 +39,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -50,7 +57,6 @@ import com.csqtt.client.ConnectionStartBlocker
 import com.csqtt.client.ConnectionStartPolicy
 import com.csqtt.client.CsqttConstants
 import com.csqtt.client.PhysicalNetworkPauseReason
-import com.csqtt.client.R
 import com.csqtt.client.ProfileSettingsStore
 import com.csqtt.client.ProfileSummary
 import com.csqtt.client.SettingsStore
@@ -62,10 +68,10 @@ import com.csqtt.client.newTunnelSessionId
 import com.csqtt.client.resolveConnectionSource
 import com.csqtt.client.showRaisedToast
 import com.csqtt.client.showsSessionTimer
+import com.csqtt.client.tunnelConnectionShortStatusText
 import com.csqtt.client.tunnelConnectionStatus
 import com.csqtt.client.tunnelConnectionStatusText
 import com.csqtt.client.ui.components.CsqttScreen
-import com.csqtt.client.ui.design.CsqttShapes
 import com.csqtt.client.ui.design.CsqttTheme
 import com.csqtt.client.ui.utils.parseCsqttLink
 import kotlinx.coroutines.flow.first
@@ -286,22 +292,29 @@ private fun TunnelConnectionPanel(
     )
     val waiting = status == TunnelConnectionStatus.WAITING_WIFI ||
         status == TunnelConnectionStatus.WAITING_NETWORK
-    val activeVisual = !emptyProfiles && (tunnelRunning || isStarting || waiting || tunnelStopping)
-    val logoScale = if (activeVisual) 1.06f else 0.96f
+    // Цвета статуса совпадают с палитрой темы: синий `primary` — выключено,
+    // янтарный `tertiary` — переход/ожидание, зелёный — живое соединение.
     val statusColor = when (status) {
-        TunnelConnectionStatus.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
+        TunnelConnectionStatus.OFF -> MaterialTheme.colorScheme.primary
         TunnelConnectionStatus.STOPPING,
         TunnelConnectionStatus.WAITING_WIFI,
         TunnelConnectionStatus.WAITING_NETWORK,
         -> MaterialTheme.colorScheme.tertiary
         TunnelConnectionStatus.CONNECTED -> CsqttTheme.extendedColors.terminalSuccess
         TunnelConnectionStatus.NO_CONNECTION -> CsqttTheme.extendedColors.terminalError
-        TunnelConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.primary
+        TunnelConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.tertiary
     }
-    val statusText = tunnelConnectionStatusText(status, networkPauseReason)
+    // Внутри круга полные формулировки ожиданий не помещаются — там короткий текст.
+    val statusText = when (status) {
+        TunnelConnectionStatus.WAITING_WIFI,
+        TunnelConnectionStatus.WAITING_NETWORK,
+        -> tunnelConnectionShortStatusText(status)
+        else -> tunnelConnectionStatusText(status, networkPauseReason)
+    }
     // Таймер — длительность соединения: до первого READY его нет, а в ожидании
     // и на остановке остаётся замороженное значение, если сессия успела начаться.
     val showUptime = !emptyProfiles && showsSessionTimer(status, uptimeSeconds)
+    // Фиксированная высота слота: появление таймера не сдвигает кнопку вниз.
     val timerSlotHeight = with(LocalDensity.current) {
         maxOf(MaterialTheme.typography.labelLarge.lineHeight.toDp(), TimerIconSize)
     }
@@ -326,44 +339,19 @@ private fun TunnelConnectionPanel(
                 }
             }
 
-            Image(
-                painter = painterResource(id = R.drawable.ic_c_logo),
+            TunnelPowerButton(
+                statusColor = statusColor,
+                statusText = statusText,
+                dimmed = emptyProfiles,
+                pulsing = status == TunnelConnectionStatus.CONNECTING,
+                enabled = canToggle,
                 contentDescription = when {
                     emptyProfiles -> "VPN отключён: нет профиля"
                     tunnelStopping -> "Ожидание отключения VPN"
                     tunnelRunning || waiting -> "Остановить VPN"
                     else -> "Включить VPN"
                 },
-                modifier = Modifier
-                    .size(172.dp)
-                    .clip(CsqttShapes.Pill)
-                    .clickable(
-                        enabled = canToggle,
-                        onClick = onToggleTunnel,
-                    )
-                    .scale(logoScale),
-                colorFilter = if (activeVisual) {
-                    null
-                } else {
-                    ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
-                },
-                // Три достижимых вида: активный (1f), пустые профили (0.60f) и
-                // доступный простой (0.66f). Четвёртая ветка 0.34f была недостижима:
-                // `canToggle=false` без пустых профилей бывает только при `stopping`,
-                // а он уже активен.
-                alpha = when {
-                    activeVisual -> 1f
-                    emptyProfiles -> 0.60f
-                    else -> 0.66f
-                },
-            )
-
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Bold,
-                color = statusColor,
-                textAlign = TextAlign.Center,
+                onClick = onToggleTunnel,
             )
 
             if (emptyProfiles) {
@@ -427,10 +415,114 @@ private fun TunnelUptimeRow(
     }
 }
 
+private val PowerButtonSize = 272.dp
+private val PowerRingSize = 220.dp
+private val PowerRingStroke = 2.5.dp
+private val PowerIconSize = 52.dp
+
+/**
+ * Кнопка питания как на макете: кольцо и мягкий ореол цвета статуса, внутри —
+ * иконка, подпись и таймер сессии. Кликается всё кольцо, а не только иконка.
+ */
+@Composable
+private fun TunnelPowerButton(
+    statusColor: Color,
+    statusText: String,
+    dimmed: Boolean,
+    pulsing: Boolean,
+    enabled: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    // Бесконечная анимация живёт только в состоянии «Подключение»: в остальных
+    // состояниях незачем перерисовывать кадр каждые 16 мс.
+    val haloAlpha = if (pulsing) {
+        val transition = rememberInfiniteTransition(label = "power-halo")
+        val pulse by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "power-halo-pulse",
+        )
+        0.10f + 0.10f * pulse
+    } else {
+        0.16f
+    }
+
+    Box(
+        modifier = Modifier
+            .size(PowerButtonSize)
+            .alpha(if (dimmed) 0.45f else 1f)
+            .clip(CircleShape)
+            .semantics { this.contentDescription = contentDescription }
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Ореол — радиальный градиент с провалом в центре: светится только полоса
+        // вокруг кольца, внутренность остаётся фоном карточки. Blur не нужен (minSdk 26).
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val outerRadius = size.minDimension / 2f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0f to statusColor.copy(alpha = 0f),
+                        0.66f to statusColor.copy(alpha = 0f),
+                        0.74f to statusColor.copy(alpha = haloAlpha),
+                        0.88f to statusColor.copy(alpha = haloAlpha * 0.45f),
+                        0.98f to statusColor.copy(alpha = 0f),
+                        1f to statusColor.copy(alpha = 0f),
+                    ),
+                    center = center,
+                    radius = outerRadius,
+                ),
+                radius = outerRadius,
+            )
+        }
+        Canvas(modifier = Modifier.size(PowerRingSize)) {
+            val stroke = PowerRingStroke.toPx()
+            drawCircle(
+                color = statusColor,
+                radius = (size.minDimension - stroke) / 2f,
+                style = Stroke(width = stroke),
+            )
+        }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PowerSettingsNew,
+                contentDescription = null,
+                modifier = Modifier.size(PowerIconSize),
+                tint = statusColor,
+            )
+            Text(
+                text = statusText,
+                modifier = Modifier.padding(horizontal = 24.dp),
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = statusColor,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
 private fun formatTunnelUptime(seconds: Long?): String {
     val totalSeconds = seconds?.coerceAtLeast(0L) ?: 0L
     val hours = totalSeconds / 3600
     val minutes = (totalSeconds % 3600) / 60
     val sec = totalSeconds % 60
-    return String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, sec)
+    return if (hours > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, sec)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, sec)
+    }
 }
