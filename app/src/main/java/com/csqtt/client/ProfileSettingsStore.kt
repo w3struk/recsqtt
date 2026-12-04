@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -71,6 +72,7 @@ class ProfileSettingsStore internal constructor(
         private val CAPTCHA_WBV_SOLVE_METHOD = stringPreferencesKey("captcha_wbv_solve_method")
 
         private val VK_HASH_MODE = stringPreferencesKey("vk_hash_mode")
+        private val VK_AUTO_FALLBACK_ACTIVE = booleanPreferencesKey("vk_auto_fallback_active")
         private val VK_ACCESS_TOKEN = stringPreferencesKey("vk_access_token")
         private val VK_ACCESS_TOKEN_ENCRYPTED = stringPreferencesKey("vk_access_token_encrypted")
         private val VK_ACCESS_TOKEN_USER_ID = stringPreferencesKey("vk_access_token_user_id")
@@ -84,6 +86,7 @@ class ProfileSettingsStore internal constructor(
             CSQTT_LINK,
             VK_HASH_MODE,
             VK_AUTH_MODE,
+            VK_AUTO_FALLBACK_ACTIVE,
             CAPTCHA_MODE,
             CAPTCHA_SOLVE_METHOD,
             CAPTCHA_WBV_SOLVE_METHOD,
@@ -433,30 +436,17 @@ class ProfileSettingsStore internal constructor(
         }
     }
 
-    suspend fun saveVkAuthMode(profile: Int, mode: String) {
-        editForProfile(profile) { prefs ->
-            val normalized = normalizeVkModeSelection(
-                requestedAuthMode = mode,
-                requestedHashMode = null,
-            ).authMode
-            prefs[getProfileKey(VK_AUTH_MODE, profile)] = normalized
-            prefs[getProfileKey(VK_HASH_MODE, profile)] = vkHashModeForAuthMode(
-                requestedAuthMode = normalized,
-                currentHashMode = prefs[getProfileKey(VK_HASH_MODE, profile)],
-            )
-        }
-    }
+    /**
+     * Переживает смерть процесса: restore того же профиля должен продолжить
+     * активный `auto_js`, а явный START сбрасывает флаг и снова начинает с
+     * `auto_api`.
+     */
+    suspend fun autoJsFallbackActive(profile: Int): Boolean =
+        dataStore.data.first()[getProfileKey(VK_AUTO_FALLBACK_ACTIVE, profile)] ?: false
 
-    suspend fun saveVkHashMode(profile: Int, mode: String) {
+    suspend fun saveAutoJsFallbackActive(profile: Int, active: Boolean) {
         editForProfile(profile) { prefs ->
-            val currentAuthMode = prefs[getProfileKey(VK_AUTH_MODE, profile)]
-            val nextAuthMode = vkAuthModeForHashMode(mode, currentAuthMode)
-            val selection = normalizeVkModeSelection(
-                requestedAuthMode = nextAuthMode,
-                requestedHashMode = mode,
-            )
-            prefs[getProfileKey(VK_AUTH_MODE, profile)] = selection.authMode
-            prefs[getProfileKey(VK_HASH_MODE, profile)] = selection.hashMode
+            prefs[getProfileKey(VK_AUTO_FALLBACK_ACTIVE, profile)] = active
         }
     }
 
@@ -778,12 +768,9 @@ class ProfileSettingsStore internal constructor(
             prefs[getProfileKey(PROFILE_NAME, profile)] = trimmedName
         }
         prefs[getProfileKey(CSQTT_LINK, profile)] = decision.sanitizedLink
-        val selection = normalizeVkModeSelection(
-            requestedAuthMode = draft.vkAuthMode,
-            requestedHashMode = draft.vkHashMode,
-        )
-        prefs[getProfileKey(VK_AUTH_MODE, profile)] = selection.authMode
-        prefs[getProfileKey(VK_HASH_MODE, profile)] = selection.hashMode
+        // В режиме хешей больше нет выбора: в профиль пишется только auto_api.
+        prefs[getProfileKey(VK_AUTH_MODE, profile)] = CsqttConstants.VkAuth.MODE_AUTO_API
+        prefs[getProfileKey(VK_HASH_MODE, profile)] = CsqttConstants.VkAutoHash.MODE_AUTO_API
         prefs[getProfileKey(CAPTCHA_MODE, profile)] = draft.captchaMode
         prefs[getProfileKey(CAPTCHA_SOLVE_METHOD, profile)] = draft.captchaSolveMethod
         prefs[getProfileKey(CAPTCHA_WBV_SOLVE_METHOD, profile)] = draft.captchaWbvSolveMethod
@@ -842,6 +829,9 @@ class ProfileSettingsStore internal constructor(
         // не должно снова разрешать `calls.start` мёртвым токеном.
         if (previous != token) {
             TunnelManager.resetTokenInvalid()
+            // Свежий токен — повод снова попробовать auto_api, а не продолжать
+            // auto_js, выбранный для старого/мёртвого токена.
+            prefs[getProfileKey(VK_AUTO_FALLBACK_ACTIVE, profile)] = false
         }
     }
 
@@ -958,22 +948,12 @@ class ProfileSettingsStore internal constructor(
         }
     }
 
-    private fun normalizedAuthMode(raw: String?): String = when (raw) {
-        CsqttConstants.VkAuth.MODE_AUTO_JS -> CsqttConstants.VkAuth.MODE_AUTO_JS
-        // Старые профили хранили уже не существующие в UI режимы: авторизация
-        // выводится из хеш-режима, и оба legacy-значения означают `auto_api`.
-        CsqttConstants.VkAuth.MODE_AUTO_API,
-        CsqttConstants.VkAuth.MODE_CAPTCHA,
-        CsqttConstants.VkAuth.MODE_CALLS,
-        -> CsqttConstants.VkAuth.MODE_AUTO_API
-        else -> CsqttConstants.VkAuth.MODE_AUTO_API
-    }
+    // Старые профили могли хранить auto_js/"auto"/legacy. Читаем их как auto_api,
+    // не переписывая DataStore; запись всегда идёт константой в writeProfileFields.
+    private fun normalizedAuthMode(_raw: String?): String = CsqttConstants.VkAuth.MODE_AUTO_API
 
-    private fun normalizedHashMode(raw: String?): String = when (raw) {
-        "auto", CsqttConstants.VkAutoHash.MODE_AUTO_API -> CsqttConstants.VkAutoHash.MODE_AUTO_API
-        CsqttConstants.VkAutoHash.MODE_AUTO_JS -> CsqttConstants.VkAutoHash.MODE_AUTO_JS
-        else -> CsqttConstants.VkAutoHash.MODE_AUTO_API
-    }
+    private fun normalizedHashMode(_raw: String?): String =
+        CsqttConstants.VkAutoHash.MODE_AUTO_API
 
     private fun normalizedObfsMode(raw: String?): String =
         if (raw == "unified") raw else CsqttConstants.Tunnel.DEFAULT_OBFS_MODE

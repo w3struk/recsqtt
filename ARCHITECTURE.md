@@ -118,10 +118,10 @@ TURN-креды выдаёт VK API по хешу или токену (`auth.rs`
   `ProfileHeaderCard` под панелью: пилюля активного профиля слева открывает
   список, `Tune` у правого края открывает полноэкранный редактор.
 - **Редактор профиля** — общий экран создания и редактирования: имя, ссылка
-  `csqtt://` с QR/вставкой (у заполненного поля — X очистки), режим хешей,
-  режим кредов, капча, транспорт, отпечаток, TURN-подсеть и воркеры. Пока
-  редактор открыт, VPN работает; сохранение применяет изменения, отмена ничего
-  не пишет.
+  `csqtt://` с QR/вставкой (у заполненного поля — X очистки), капча, транспорт,
+  отпечаток, TURN-подсеть и воркеры. Режим VK-кредов/хешей в UI не показывается:
+  приложение само использует `auto_api` с transient fallback. Пока редактор
+  открыт, VPN работает; сохранение применяет изменения, отмена ничего не пишет.
 - **«Настройки»** — оформление, автопауза при Wi-Fi, тумблер логов,
   «Обновление» и маршрутизация приложений. Профильных полей, отпечатка и
   TURN-подсети здесь нет.
@@ -184,15 +184,33 @@ Rust подтверждает SCM_RIGHTS байтом и слушает соке
 | --- | --- | --- |
 | `vkcalls` | `CsqttConstants.VkAuth.MODE_CALLS` | Анонимная цепочка `auth.getAnonymToken` → `messages.getCallPreview` → `messages.getAnonymCallToken` → `auth.anonymLogin` → `vchat.joinConversationByLink` (client_id `8093730`, API `5.276`). VK-аккаунт не нужен. При сбое (кроме `CallUnavailable`, rate limit и сетевых ошибок) — переход в `legacy`. |
 | `legacy` | `CsqttConstants.VkAuth.MODE_CAPTCHA` | Пары `client_id`/`client_secret` из `BUILTIN_VK_CREDENTIALS` (или `CSQTT_VK_CREDENTIALS`), до 4 попыток; капча решается внутри `calls.getAnonymousToken` (до 3 попыток). |
-| `auto_js` | `CsqttConstants.VkAuth.MODE_AUTO_JS` | Нужен пользовательский токен: `messages.getCallToken` → `vchat.startConversation` → join-link (hash). TURN-креды выдаёт `CredentialBroker` по независимой сессии на «бота»; при ошибке — fallback в `vkcalls`. |
+| `auto_js` | `CsqttConstants.VkAuth.MODE_AUTO_JS` | Нужен пользовательский токен: `messages.getCallToken` → `vchat.startConversation` → join-link (hash). TURN-креды выдаёт `CredentialBroker` по независимой сессии на «бота». Ошибки брокера возвращаются типизированно (`TokenInvalid`/`CallUnavailable`), анонимного fallback в `vkcalls` нет. |
 | `auto_api` | `CsqttConstants.VkAuth.MODE_AUTO_API` | Нужен пользовательский токен: `messages.getCallToken` на каждый звонок, OK-сессия на пару «звонок + когорта» через `auth.anonymLogin`, TURN — `vchat.getConversationParams(call_id)`, при сбое — `vchat.joinConversationByLink(hash)`. Анонимного fallback нет. |
 
-`vk_auth_mode` санитизируется в `TunnelService.sanitizeVkAuthMode` (по умолчанию `vkcalls`); Rust CLI проверяет режим явно (`main.rs:validate_vk_auth_mode`) и завершает запуск ошибкой на неизвестном. Приложение выводит режим авторизации из `vk_hash_mode` (`auto_js` ⇄ `auto_js`, `auto_api` ⇒ `auto_api`); `legacy` и `vkcalls` остались только для совместимости CLI и чтения старых данных. `auto_js` без `vk_hash_mode=auto_js` завершает запуск ошибкой (fail closed), а не понижается до `vkcalls`.
+`vk_auth_mode` санитизируется в `TunnelService.sanitizeVkAuthMode` (по умолчанию `auto_api`; `auto_js` — только transient fallback); Rust CLI проверяет режим явно (`main.rs:validate_vk_auth_mode`) и завершает запуск ошибкой на неизвестном. Приложение выводит режим авторизации из `vk_hash_mode` (`auto_js` ⇄ `auto_js`, `auto_api` ⇒ `auto_api`); `legacy` и `vkcalls` остались только для совместимости CLI и чтения старых данных. `auto_js` без `vk_hash_mode=auto_js` завершает запуск ошибкой (fail closed), а не понижается до `vkcalls`.
 
 | `vk_hash_mode` | Откуда хеши |
 | --- | --- |
 | `auto_api` | `VkAutoCallsManager.ensureCalls` вызывает `VkApi.startCall` (`calls.start`) нужное число раз; хеш — `ok_join_link` или хвост `join_link`. |
-| `auto_js` | Создаётся один звонок через `vchat.startConversation`; дополнительные TURN-креды брокер выдаёт на группы воркеров. |
+| `auto_js` | Создаётся один звонок через `vchat.startConversation`; дополнительные TURN-креды брокер выдаёт на группы воркеров. В UI этот режим не показывается: это transient-fallback для `auto_api`. |
+
+- **Единый режим в UI.** В приложении нет выбора, строки или info-диалога о режиме
+  хешей. Persisted-режим — `auto_api`; `auto_js` существует только в transient-
+  параметрах процесса. Если `auto_api` на старте не дал живых звонков по причине
+  отказа VK (а не сети/DNS/лимита) или в рантайме исчерпал живые звонки/бюджет
+  замен, Kotlin один раз запускает/перезапускает процесс с transient `auto_js` и
+  пишет в журнал явную строку переключения. Активный fallback помечается в
+  профиле (`vk_auto_fallback_active`): restore после смерти процесса продолжает
+  `auto_js`, явный START сбрасывает флаг и снова начинает с `auto_api`. При
+  `TokenInvalid`/пустом токене и сетевых/лимитных ошибках fallback не выполняется;
+  после fallback смерть единственного `auto_js`-звонка означает остановку, без
+  пинг-понга и повторных перезапусков. Застой credential'а `auto_js` (код 0)
+  ретраится в том же режиме до 3 раз по 30 с; реальная смерть звонка/токена —
+  стоп.
+- **Риски `auto_js`.** Токен — операторский: панель раздаёт его в ссылке, клиент не
+  вводит свой. `auto_js` использует неофициальные браузерные/OK-методы VK; VK может
+  ограничить или заблокировать аккаунт. Риск лежит на операторе, а не на конечном
+  пользователе, поэтому в UI нет risk-диалога и согласия; риски описаны здесь.
 
 - **Ссылка** — единственный источник хоста, порта и пароля. `parseCsqttV2` принимает только `token=` (с необязательным `user_id=`); `hashes=` отклоняется. При импорте ссылка работает как транспорт кредов: `token`/`user_id` уходят в хранилище, а сохранённая ссылка переписывается без них (`VkLinkImportPolicy`). Старт читает токен только из хранилища, поэтому ссылка больше не переключает режим на `auto_api`.
 - **Панель** кладёт в ссылку только `token=` + `user_id=` (VK-токен и его владелец), отдельного API у приложения нет. Без effective-токена ссылка не выпускается. `user_id` вводится в панели вручную рядом с токеном и попадает в ссылку только вместе с ним.

@@ -68,6 +68,22 @@ class ProfileEditorPolicyTest {
     }
 
     @Test
+    fun `stale auto js draft is imported as auto api`() {
+        val sanitizedLink = enc("connect?v=2&host=203.0.113.7&peer=46000&password=secret")
+        val imported = ProfileEditorPolicy.importedLinkModes(
+            ProfileDraft(
+                link = sanitizedLink,
+                vkAuthMode = CsqttConstants.VkAuth.MODE_AUTO_JS,
+                vkHashMode = CsqttConstants.VkAutoHash.MODE_AUTO_JS,
+            ),
+            importedToken = true,
+        )
+
+        org.junit.Assert.assertEquals(CsqttConstants.VkAuth.MODE_AUTO_API, imported.vkAuthMode)
+        org.junit.Assert.assertEquals(CsqttConstants.VkAutoHash.MODE_AUTO_API, imported.vkHashMode)
+    }
+
+    @Test
     fun `link with manual hashes is not a savable import`() {
         val linkWithHashes = enc(
             "connect?v=2&host=203.0.113.7&peer=46000&hashes=abcdefghijklmnop1",

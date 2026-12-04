@@ -14,6 +14,60 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
 
+internal enum class VkAutoCallsFailure {
+    NO_TOKEN,
+    TRANSPORT,
+    RATE_LIMIT,
+    TOKEN_INVALID,
+    VK_REJECTED,
+    NO_CALLS,
+}
+
+internal sealed interface VkAutoCallsOutcome {
+    data class Started(val result: VkAutoCallsManager.StartResult) : VkAutoCallsOutcome
+    data class Failed(val failure: VkAutoCallsFailure) : VkAutoCallsOutcome
+}
+
+/** Причина отказа `calls.start`; отделена от менеджера для тестов. */
+internal fun classifyVkCallFailure(result: VkApiResult<*>): VkAutoCallsFailure? = when (result) {
+    is VkApiResult.Ok -> null
+    is VkApiResult.Failed -> VkAutoCallsFailure.TRANSPORT
+    is VkApiResult.ApiError -> when {
+        VkApi.isTokenInvalid(result) -> VkAutoCallsFailure.TOKEN_INVALID
+        result.code == 6 || result.code == 9 || result.code == 29 ->
+            VkAutoCallsFailure.RATE_LIMIT
+        else -> VkAutoCallsFailure.VK_REJECTED
+    }
+}
+
+/**
+ * Смешанные ошибки не должны выбираться «последней»: transport/rate важнее
+ * VK rejection, token invalid важнее всех, иначе можно уйти в fallback из-за
+ * сетевого сбоя, который случился после отказа VK.
+ */
+internal fun mergeVkCallFailures(
+    current: VkAutoCallsFailure?,
+    next: VkAutoCallsFailure?,
+): VkAutoCallsFailure? {
+    if (current == null) return next
+    if (next == null) return current
+    return when {
+        current == VkAutoCallsFailure.TOKEN_INVALID ||
+            next == VkAutoCallsFailure.TOKEN_INVALID ->
+            VkAutoCallsFailure.TOKEN_INVALID
+        current == VkAutoCallsFailure.TRANSPORT ||
+            next == VkAutoCallsFailure.TRANSPORT ->
+            VkAutoCallsFailure.TRANSPORT
+        current == VkAutoCallsFailure.RATE_LIMIT ||
+            next == VkAutoCallsFailure.RATE_LIMIT ->
+            VkAutoCallsFailure.RATE_LIMIT
+        current == VkAutoCallsFailure.VK_REJECTED ||
+            next == VkAutoCallsFailure.VK_REJECTED ->
+            VkAutoCallsFailure.VK_REJECTED
+        else -> VkAutoCallsFailure.NO_CALLS
+    }
+}
+
 object VkAutoCallsManager {
     data class StartResult(
         val hashes: String,
@@ -57,14 +111,14 @@ object VkAutoCallsManager {
      * `StartResult.hashes` — сначала переиспользованные, затем свежие. `createdCalls`
      * считает все отданные хеши, поэтому `needsWorkerRedistribution` продолжает работать.
      */
-    suspend fun ensureCalls(
+    internal suspend fun ensureCalls(
         context: Context,
         token: String,
         workers: Int,
         profile: Int,
         userId: String = "",
-    ): StartResult? {
-        if (token.isBlank()) return null
+    ): VkAutoCallsOutcome {
+        if (token.isBlank()) return VkAutoCallsOutcome.Failed(VkAutoCallsFailure.NO_TOKEN)
 
         synchronized(pendingLogsLock) { pendingLogs.clear() }
         activeCalls.clear()
@@ -104,6 +158,7 @@ object VkAutoCallsManager {
 
         val minted = ArrayList<VkCallEntry>(selection.missing)
         var claimed = 0
+        var failure: VkAutoCallsFailure? = null
         // Реестр сохраняет всё уже заминченное и переиспользованное даже при обрыве
         // минта: иначе ссылки на живые звонки потерялись бы безвозвратно.
         suspend fun persistLiveCalls() {
@@ -178,7 +233,10 @@ object VkAutoCallsManager {
                             90,
                             true,
                         )
-                        if (VkApi.isTokenInvalid(result)) {
+                        val currentFailure =
+                            classifyVkCallFailure(result) ?: VkAutoCallsFailure.VK_REJECTED
+                        failure = mergeVkCallFailures(failure, currentFailure)
+                        if (currentFailure == VkAutoCallsFailure.TOKEN_INVALID) {
                             // Токен умер только для новых calls.start: уже заминченные
                             // ссылки и живой реестр продолжают работать. Ничего не
                             // закрываем и не чистим — иначе одна неудача минта убила
@@ -194,9 +252,11 @@ object VkAutoCallsManager {
                             // отдаём kept/частично заминченное общим путём ниже.
                             break
                         }
+                        if (currentFailure == VkAutoCallsFailure.RATE_LIMIT) break
                     }
 
                     is VkApiResult.Failed -> {
+                        failure = mergeVkCallFailures(failure, VkAutoCallsFailure.TRANSPORT)
                         log(
                             "vk_auto_call_error",
                             "[ERR] Звонок VK не создан · ${result.reason}",
@@ -209,6 +269,7 @@ object VkAutoCallsManager {
         } else if (selection.missing > 0) {
             // Вердикт ещё в силе: минт не возобновляем, но живые ссылки ниже
             // сохраняем и возвращаем — переиспользование вердиктом не запрещено.
+            failure = mergeVkCallFailures(failure, VkAutoCallsFailure.TOKEN_INVALID)
             log(
                 "vk_token_invalidated",
                 "VK-токен недействителен · новые calls.start остановлены, переиспользуем живые звонки",
@@ -254,13 +315,15 @@ object VkAutoCallsManager {
         }
         val liveCalls = kept + minted
         return if (hashes.isEmpty()) {
-            null
+            VkAutoCallsOutcome.Failed(failure ?: VkAutoCallsFailure.NO_CALLS)
         } else {
-            StartResult(
-                hashes = hashes.joinToString(","),
-                requestedCalls = requested,
-                createdCalls = hashes.size,
-                calls = liveCalls,
+            VkAutoCallsOutcome.Started(
+                StartResult(
+                    hashes = hashes.joinToString(","),
+                    requestedCalls = requested,
+                    createdCalls = hashes.size,
+                    calls = liveCalls,
+                ),
             )
         }
     }

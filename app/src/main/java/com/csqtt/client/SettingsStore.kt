@@ -45,7 +45,11 @@ class SettingsStore(context: Context) {
         // свойство приложения, а не подключения. Флаг закрывает одноразовый перенос
         // значений активного профиля в глобальные ключи (см. migrateGlobalAppSettings).
         private val APP_SETTINGS_GLOBAL_MIGRATED = booleanPreferencesKey("app_settings_global_migrated")
-        private val AUTO_JS_RISK_ACKNOWLEDGED = booleanPreferencesKey("auto_js_risk_acknowledged")
+        // Живёт только для разовой уборки на обновлённых установках: предупреждение
+        // о риске `auto_js` удалено, режим стал transient-механизмом, и ключ больше
+        // ни читается, ни пишется.
+        private val RETIRED_AUTO_JS_RISK_ACKNOWLEDGED =
+            booleanPreferencesKey("auto_js_risk_acknowledged")
         // Живёт только для разовой уборки на обновлённых установках: ключ остался
         // от удалённого предупреждения TCP, ни читать, ни писать его больше нельзя.
         private val RETIRED_TCP_TRANSPORT_RISK_ACKNOWLEDGED =
@@ -151,9 +155,6 @@ class SettingsStore(context: Context) {
         return prefs[legacyProfileKey(baseKey, profileId)]
     }
 
-    val autoJsRiskAcknowledged: Flow<Boolean> = dataStore.data.map { prefs ->
-        prefs[AUTO_JS_RISK_ACKNOWLEDGED] ?: false
-    }
     val autoPauseOnWifi: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[AUTO_PAUSE_ON_WIFI] ?: false
     }
@@ -338,12 +339,6 @@ class SettingsStore(context: Context) {
         }
     }
 
-    suspend fun saveAutoJsRiskAcknowledged(acknowledged: Boolean) {
-        dataStore.edit { prefs ->
-            prefs[AUTO_JS_RISK_ACKNOWLEDGED] = acknowledged
-        }
-    }
-
     suspend fun saveAutoPauseOnWifi(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[AUTO_PAUSE_ON_WIFI] = enabled
@@ -398,13 +393,19 @@ class SettingsStore(context: Context) {
     /**
      * Разовая уборка ключей, которые больше никто не читает и не пишет.
      *
-     * `tcp_transport_risk_acknowledged` остался от удалённого предупреждения TCP. Читаем
-     * перед записью, чтобы на установках без него не трогать DataStore на каждом старте.
+     * `auto_js_risk_acknowledged` остался от удалённого предупреждения о transient-
+     * fallback-режиме, `tcp_transport_risk_acknowledged` — от удалённого
+     * предупреждения TCP. Читаем перед записью, чтобы на установках без них не
+     * трогать DataStore на каждом старте.
      */
     private suspend fun clearRetiredSettings() {
-        if (dataStore.data.first()[RETIRED_TCP_TRANSPORT_RISK_ACKNOWLEDGED] == null) return
-        dataStore.edit { prefs ->
-            prefs.remove(RETIRED_TCP_TRANSPORT_RISK_ACKNOWLEDGED)
+        val prefs = dataStore.data.first()
+        val hasAutoJs = prefs[RETIRED_AUTO_JS_RISK_ACKNOWLEDGED] != null
+        val hasTcp = prefs[RETIRED_TCP_TRANSPORT_RISK_ACKNOWLEDGED] != null
+        if (!hasAutoJs && !hasTcp) return
+        dataStore.edit { editable ->
+            editable.remove(RETIRED_AUTO_JS_RISK_ACKNOWLEDGED)
+            editable.remove(RETIRED_TCP_TRANSPORT_RISK_ACKNOWLEDGED)
         }
     }
 }

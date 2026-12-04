@@ -4,7 +4,7 @@ use crate::{
     namegen::generate_name,
     profiles::{Profile, load_saved_profile},
     vk_join::MultiCallBroker,
-    vk_js_calls::{CredentialBroker, MAX_ACCOUNT_CREDENTIALS},
+    vk_js_calls::CredentialBroker,
 };
 use anyhow::{Context, Result, bail};
 use primp::{Client, Impersonate, ImpersonateOS, PseudoId, PseudoOrder, cookie::Jar, header};
@@ -642,35 +642,20 @@ impl VkAuth {
         }
         if self.mode.as_ref() == "auto_js" {
             let credential_id = stream_id / 100;
-            let auto_js_result = match self.auto_js.as_ref() {
+            // `auto_js` — самостоятельный token-путь. Анонимный `vkcalls`
+            // fallback удалён: после 2026-12-02 он отдаёт 9005 и только
+            // маскирует исходную ошибку. Типизированные `TokenInvalid` /
+            // `CallUnavailable` должны дойти до worker/Kotlin, чтобы те
+            // запарковали токен или заменили звонок, а не уходили в
+            // бессмысленный перезапуск с чужим текстом.
+            let result = match self.auto_js.as_ref() {
                 Some(broker) => broker.get_credentials(credential_id).await,
                 None => Err(anyhow::anyhow!("Auto JS credential broker отсутствует")),
             };
-            return match auto_js_result {
-                Ok(credentials) => {
-                    self.note_fetch_success(link);
-                    Ok(credentials)
-                }
-                Err(auto_js_error) => {
-                    crate::log_error!(
-                        "[VK JS] Креды аккаунта {credential_id}/{MAX_ACCOUNT_CREDENTIALS} недоступны: {auto_js_error:#} · переход на Авто"
-                    );
-                    match self.vk_calls_with_retries(link, stream_id).await {
-                        Ok(credentials) => {
-                            crate::log_error!("[VK JS] Переход на Авто #{credential_id} выполнен");
-                            Ok(credentials)
-                        }
-                        Err(auto_error) => {
-                            crate::log_error!(
-                                "[VK JS] Переход на Авто #{credential_id} не выполнен: {auto_error:#}"
-                            );
-                            Err(anyhow::anyhow!(
-                                "Auto JS: {auto_js_error:#}; fallback Авто: {auto_error:#}"
-                            ))
-                        }
-                    }
-                }
-            };
+            if result.is_ok() {
+                self.note_fetch_success(link);
+            }
+            return result;
         }
         if self.mode.as_ref() != "vkcalls" && self.mode.as_ref() != "legacy" {
             bail!("неизвестный режим VK Auth: {}", self.mode);
@@ -1741,6 +1726,24 @@ mod tests {
             .err()
             .expect("auto_api must require its broker");
         assert!(format!("{error:#}").contains("broker"));
+    }
+
+    #[tokio::test]
+    async fn auto_js_without_a_broker_is_rejected_before_any_network_call() {
+        let auth = VkAuth::new(
+            "auto_js",
+            random_profile("chrome"),
+            &[],
+            CaptchaSolver::new("auto", tokio_util::sync::CancellationToken::new()),
+            None,
+            None,
+        );
+        let error = auth
+            .get_credentials("hash-a", 100, 1)
+            .await
+            .err()
+            .expect("auto_js must require its broker");
+        assert!(format!("{error:#}").contains("broker"), "{error:#}");
     }
 
     #[tokio::test]

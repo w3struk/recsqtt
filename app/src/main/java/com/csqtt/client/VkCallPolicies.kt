@@ -27,7 +27,7 @@ internal suspend fun <T> runVkCallAttempts(
         if (result is VkApiResult.Ok<*>) break
         if (result is VkApiResult.ApiError) {
             if (VkApi.isTokenInvalid(result)) break
-            if (result.code == 6) {
+            if (result.code == 6 || result.code == 9) {
                 delay(1000L)
             }
         }

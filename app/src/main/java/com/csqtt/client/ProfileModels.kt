@@ -23,14 +23,14 @@ internal data class TunnelAuthSnapshot(
  * Редактируемые поля профиля в полноэкранном редакторе.
  *
  * Дефолты — состояние нового профиля (Firefox, 10 потоков, UDP, капча `auto`,
- * режимы `vkcalls`/`auto_api`). `hasVkToken` только для чтения: сам токен в форму
+ * persisted-режим `auto_api`). `hasVkToken` только для чтения: сам токен в форму
  * не попадает.
  */
 data class ProfileDraft(
     val id: Int = -1,
     val name: String = "",
     val link: String = "",
-    val vkAuthMode: String = CsqttConstants.VkAuth.MODE_CALLS,
+    val vkAuthMode: String = CsqttConstants.VkAuth.MODE_AUTO_API,
     val vkHashMode: String = CsqttConstants.VkAutoHash.MODE_AUTO_API,
     val captchaMode: String = "auto",
     val captchaSolveMethod: String = "auto",

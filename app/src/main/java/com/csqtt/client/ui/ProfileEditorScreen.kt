@@ -356,7 +356,6 @@ internal fun ProfileEditorScreen(
                         val linkError = currentDraft.link.isNotBlank() &&
                             !ProfileEditorPolicy.canSave(currentDraft.link)
                         ProfileConnectionFields(
-                            settingsStore = settingsStore,
                             draft = currentDraft,
                             linkError = linkError,
                             draftHasStoredToken = baseHasToken,

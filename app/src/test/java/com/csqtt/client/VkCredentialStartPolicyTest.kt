@@ -13,7 +13,6 @@ class VkCredentialStartPolicyTest {
 
     private val autoApi = CsqttConstants.VkAutoHash.MODE_AUTO_API
     private val autoJs = CsqttConstants.VkAutoHash.MODE_AUTO_JS
-    private val calls = CsqttConstants.VkAuth.MODE_CALLS
 
     @Test
     fun `the message names the panel link`() {
@@ -27,22 +26,22 @@ class VkCredentialStartPolicyTest {
     fun `auto api is blocked without a token`() {
         assertEquals(
             VkCredentialStartPolicy.TOKEN_FROM_PANEL_MESSAGE,
-            VkCredentialStartPolicy.blockedReason(autoApi, calls, hasToken = false),
+            VkCredentialStartPolicy.blockedReason(autoApi, hasToken = false),
         )
     }
 
     @Test
     fun `auto api starts with a stored token`() {
-        assertNull(VkCredentialStartPolicy.blockedReason(autoApi, calls, hasToken = true))
+        assertNull(VkCredentialStartPolicy.blockedReason(autoApi, hasToken = true))
     }
 
     @Test
     fun `auto js is blocked without a token in either selector`() {
         assertEquals(
             VkCredentialStartPolicy.TOKEN_FROM_PANEL_MESSAGE,
-            VkCredentialStartPolicy.blockedReason(autoJs, calls, hasToken = false),
+            VkCredentialStartPolicy.blockedReason(autoJs, hasToken = false),
         )
-        assertNull(VkCredentialStartPolicy.blockedReason(autoJs, calls, hasToken = true))
+        assertNull(VkCredentialStartPolicy.blockedReason(autoJs, hasToken = true))
     }
 
     @Test

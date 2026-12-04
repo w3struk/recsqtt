@@ -45,8 +45,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,22 +64,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.csqtt.client.BuildConfig
 import com.csqtt.client.CsqttConstants
 import com.csqtt.client.ProfileDraft
-import com.csqtt.client.SettingsStore
 import com.csqtt.client.TunnelManager
 import com.csqtt.client.VkCallCloseUiPolicy
 import com.csqtt.client.VkCredentialStartPolicy
 import com.csqtt.client.VkCredentialUiPolicy
 import com.csqtt.client.VkLinkImportPolicy
 import com.csqtt.client.R
-import com.csqtt.client.normalizeVkModeSelection
-import com.csqtt.client.shouldConfirmAutoJsMode
 import com.csqtt.client.ui.design.CsqttShapes
 import com.csqtt.client.ui.design.CsqttSizes
 import com.csqtt.client.ui.dialogs.QrScannerDialog
 import com.csqtt.client.ui.dialogs.TurnSubnetsDialog
 import com.csqtt.client.ui.tunnel.WorkersInfoDialog
-import com.csqtt.client.vkAuthModeForHashMode
-import kotlinx.coroutines.launch
 
 /**
  * Все поля подключения профиля. Работают только с локальным черновиком:
@@ -90,7 +83,6 @@ import kotlinx.coroutines.launch
  */
 @Composable
 internal fun ProfileConnectionFields(
-    settingsStore: SettingsStore,
     draft: ProfileDraft,
     linkError: Boolean,
     draftHasStoredToken: Boolean,
@@ -103,7 +95,6 @@ internal fun ProfileConnectionFields(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     val tunnelRunning by TunnelManager.running.collectAsStateWithLifecycle()
     val tunnelStarting by TunnelManager.starting.collectAsStateWithLifecycle()
@@ -113,23 +104,16 @@ internal fun ProfileConnectionFields(
     val serverWorkers by TunnelManager.serverAssignedWorkers.collectAsState()
     val effectiveServerWorkers = serverWorkers.takeIf { tunnelRunning && it in 3..100 }
 
-    val autoJsRiskAcknowledged by settingsStore.autoJsRiskAcknowledged.collectAsStateWithLifecycle(initialValue = false)
-
     val showCredentialUi = VkCredentialUiPolicy.statusVisible(BuildConfig.DEBUG)
     val showForgetTokenAction = VkCredentialUiPolicy.forgetTokenVisible(BuildConfig.DEBUG)
     val showCloseVkCallsAction = VkCallCloseUiPolicy.closeCallsVisible(BuildConfig.DEBUG)
 
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
-    var showHashModeGeneralDialog by rememberSaveable { mutableStateOf(false) }
-    var showHashModeDetailDialog by rememberSaveable { mutableStateOf<String?>(null) }
     var showWorkersInfoDialog by rememberSaveable { mutableStateOf(false) }
     var showTurnTransportInfoDialog by rememberSaveable { mutableStateOf(false) }
     var showTurnSubnetsDialog by rememberSaveable { mutableStateOf(false) }
     var showForgetTokenDialog by rememberSaveable { mutableStateOf(false) }
     var showCloseVkCallsDialog by rememberSaveable { mutableStateOf(false) }
-    var vkModeBlockedMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    var showAutoJsRiskDialog by remember { mutableStateOf(false) }
-    var pendingAutoJsSelection by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -146,36 +130,6 @@ internal fun ProfileConnectionFields(
         draft.workersPerHash.toFloat().coerceIn(5f, CsqttConstants.Tunnel.MAX_WORKERS.toFloat()),
         CsqttConstants.Tunnel.MAX_WORKERS.toFloat(),
     )
-
-    fun blockModeSelection(hashMode: String, authMode: String): Boolean {
-        val reason = VkCredentialStartPolicy.blockedReason(
-            hashMode = hashMode,
-            authMode = authMode,
-            hasToken = hasStoredToken,
-        ) ?: return false
-        vkModeBlockedMessage = reason
-        return true
-    }
-
-    fun applyHashMode(mode: String) {
-        val nextAuthMode = vkAuthModeForHashMode(mode, draft.vkAuthMode)
-        val selection = normalizeVkModeSelection(
-            requestedAuthMode = nextAuthMode,
-            requestedHashMode = mode,
-        )
-        onDraftChange(draft.copy(vkAuthMode = selection.authMode, vkHashMode = selection.hashMode))
-    }
-
-    fun requestHashMode(mode: String) {
-        val nextAuthMode = vkAuthModeForHashMode(mode, draft.vkAuthMode)
-        if (blockModeSelection(mode, nextAuthMode)) return
-        if (shouldConfirmAutoJsMode(draft.vkAuthMode, nextAuthMode, autoJsRiskAcknowledged)) {
-            pendingAutoJsSelection = { applyHashMode(mode) }
-            showAutoJsRiskDialog = true
-        } else {
-            applyHashMode(mode)
-        }
-    }
 
     fun applyTurnTransport(transport: String) {
         onDraftChange(draft.copy(turnTransport = transport))
@@ -321,13 +275,6 @@ internal fun ProfileConnectionFields(
                 )
             }
 
-            VkHashModeControls(
-                draft = draft,
-                onTitleInfo = { showHashModeGeneralDialog = true },
-                onInfo = { mode -> showHashModeDetailDialog = mode },
-                onSelected = ::requestHashMode,
-            )
-
             val showForgetToken = showForgetTokenAction && onForgetToken != null
             val showCloseVkCalls = showCloseVkCallsAction && onCloseVkCalls != null
             if (showCredentialUi) {
@@ -445,28 +392,6 @@ internal fun ProfileConnectionFields(
         )
     }
 
-    if (showHashModeGeneralDialog) {
-        HashModeInfoDialog(mode = null, onDismiss = { showHashModeGeneralDialog = false })
-    }
-    showHashModeDetailDialog?.let { mode ->
-        HashModeInfoDialog(mode = mode, onDismiss = { showHashModeDetailDialog = null })
-    }
-
-    if (showAutoJsRiskDialog) {
-        AutoVkRiskDialog(
-            onAcknowledge = {
-                showAutoJsRiskDialog = false
-                pendingAutoJsSelection?.invoke()
-                pendingAutoJsSelection = null
-            },
-            onDoNotRemind = {
-                scope.launch { settingsStore.saveAutoJsRiskAcknowledged(true) }
-                showAutoJsRiskDialog = false
-                pendingAutoJsSelection?.invoke()
-                pendingAutoJsSelection = null
-            },
-        )
-    }
     if (showWorkersInfoDialog) {
         WorkersInfoDialog(onDismiss = { showWorkersInfoDialog = false })
     }
@@ -518,19 +443,6 @@ internal fun ProfileConnectionFields(
             onConfirm = {
                 showCloseVkCallsDialog = false
                 onCloseVkCalls.invoke()
-            },
-        )
-    }
-
-    vkModeBlockedMessage?.let { message ->
-        AlertDialog(
-            onDismissRequest = { vkModeBlockedMessage = null },
-            title = { Text("Режим недоступен") },
-            text = { Text(message) },
-            confirmButton = {
-                TextButton(onClick = { vkModeBlockedMessage = null }) {
-                    Text("Понятно")
-                }
             },
         )
     }
@@ -594,7 +506,7 @@ private fun VkTokenStatusRow(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Токен приходит из ссылки панели", fontWeight = FontWeight.SemiBold)
                     Text(
-                        text = "Без него «Авто API» и «Авто ВК» недоступны: импортируйте ссылку csqtt:// заново.",
+                        text = "Без него подключение недоступно: импортируйте ссылку csqtt:// заново.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -760,33 +672,4 @@ private fun CloseVkCallsDialog(
             }
         }
     }
-}
-
-@Composable
-private fun VkHashModeControls(
-    draft: ProfileDraft,
-    onTitleInfo: () -> Unit,
-    onInfo: (String) -> Unit,
-    onSelected: (String) -> Unit,
-) {
-    CompactDropdownSetting(
-        title = "Режим хешей",
-        selectedKey = draft.vkHashMode,
-        options = listOf(
-            CsqttConstants.VkAutoHash.MODE_AUTO_API to "Авто API",
-            CsqttConstants.VkAutoHash.MODE_AUTO_JS to "Авто ВК",
-        ),
-        enabled = true,
-        indicatorProvider = { mode ->
-            when (mode) {
-                CsqttConstants.VkAutoHash.MODE_AUTO_API -> ModeIndicator(progress = 1.0f, color = Color(0xFF1475FD))
-                CsqttConstants.VkAutoHash.MODE_AUTO_JS -> ModeIndicator(progress = 1.0f, color = Color(0xFF1475FD))
-                else -> null
-            }
-        },
-        onTitleInfo = onTitleInfo,
-        onInfo = onInfo,
-        onSelected = onSelected,
-        leadingContent = null,
-    )
 }

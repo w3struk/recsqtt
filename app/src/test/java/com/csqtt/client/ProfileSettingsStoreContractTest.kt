@@ -95,7 +95,6 @@ class ProfileSettingsStoreContractTest {
             "suspend fun saveFingerprint",
             "suspend fun saveCsqttParticipantLink",
             "suspend fun saveWorkersPerHash",
-            "suspend fun saveVkHashMode",
             "suspend fun saveTurnTransport",
             "suspend fun saveCaptchaMode",
         ).forEach { declaration ->
@@ -259,6 +258,18 @@ class ProfileSettingsStoreContractTest {
     }
 
     @Test
+    fun `auto js fallback flag is profile-scoped and cleared with profile keys`() {
+        assertTrue(profileText.contains("VK_AUTO_FALLBACK_ACTIVE"))
+        assertTrue(profileText.contains("suspend fun autoJsFallbackActive(profile: Int): Boolean"))
+        assertTrue(profileText.contains("suspend fun saveAutoJsFallbackActive(profile: Int, active: Boolean)"))
+        assertTrue(profileText.contains("VK_AUTO_FALLBACK_ACTIVE,"))
+        assertTrue(
+            "смена токена должна сбрасывать fallback-флаг",
+            profileText.contains("VK_AUTO_FALLBACK_ACTIVE, profile)] = false"),
+        )
+    }
+
+    @Test
     fun `active-resolved flows use the snapshot helper`() {
         listOf(
             "val csqttLink: Flow<String>",
@@ -270,4 +281,5 @@ class ProfileSettingsStoreContractTest {
             assertTrue("$declaration не читает активный профиль из снимка", body.contains("activeProfileOf(prefs)"))
         }
     }
+
 }

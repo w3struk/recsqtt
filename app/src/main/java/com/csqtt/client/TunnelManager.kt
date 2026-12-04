@@ -422,6 +422,18 @@ object TunnelManager {
         vkTokenInvalid.value = true
     }
 
+    /** Сбрасывает persistent-флаг fallback при остановке/сбое auto_js. */
+    private fun clearAutoJsFallbackActive() {
+        val profile = currentParams?.profile ?: return
+        val store = activeSettingsStore ?: return
+        scope.launch {
+            runCatching { store.profile.saveAutoJsFallbackActive(profile, false) }
+                .onFailure {
+                    Log.w("CSQTT/VK", "Не удалось сбросить fallback-флаг профиля $profile", it)
+                }
+        }
+    }
+
     private fun uptimePauses(): Pair<Long?, Long> = synchronized(uptimePauseLock) {
         uptimePausedAtMs to uptimePausedTotalMs
     }
@@ -829,17 +841,31 @@ object TunnelManager {
             }
             is TunnelEventParser.Event.CallUnavailable -> handleUnavailableVkCall(event)
             is TunnelEventParser.Event.TokenInvalid -> {
-                // Туннель не трогаем: живые звонки ещё работают, а новые calls.start
-                // запрещены до свежего старта/импорта токена.
                 markVkTokenInvalid()
-                updateProcessLog(
-                    identity,
-                    "vk_token_invalid",
-                    "VK-токен недействителен; живые звонки продолжают работать, ремонт остановлен",
-                    95,
-                    true,
-                    LogLevel.ERR,
-                )
+                // auto_js держится на одном звонке: мёртвый токен означает мёртвый
+                // туннель. Для auto_api живые звонки ещё работают, поэтому его
+                // поведение не меняется.
+                if (currentParams?.vkHashMode == CsqttConstants.VkAutoHash.MODE_AUTO_JS) {
+                    clearAutoJsFallbackActive()
+                    updateProcessLog(
+                        identity,
+                        "vk_auto_unavailable",
+                        VkAutoFallbackPolicy.unavailableLog("токен недействителен"),
+                        99,
+                        true,
+                        LogLevel.ERR,
+                    )
+                    stop()
+                } else {
+                    updateProcessLog(
+                        identity,
+                        "vk_token_invalid",
+                        "VK-токен недействителен; живые звонки продолжают работать, ремонт остановлен",
+                        95,
+                        true,
+                        LogLevel.ERR,
+                    )
+                }
             }
             is TunnelEventParser.Event.NetworkSuspect -> verifyVkReachability(identity)
             is TunnelEventParser.Event.ServerRestart -> schedulePanelServerRestart(identity)
@@ -1048,6 +1074,24 @@ object TunnelManager {
         if (getCurrentParams() == null) return
         // Токен отвергнут: ремонт остановлен, обещать замену нельзя.
         if (vkTokenInvalid.value) return
+        // auto_js — один звонок. Код 0 — застой credential'а, а не мёртвый
+        // звонок: даём сервису ограниченный retry в том же режиме. Реальные
+        // call-коды останавливают сразу, без «заменяем одним новым».
+        if (currentParams?.vkHashMode == CsqttConstants.VkAutoHash.MODE_AUTO_JS) {
+            if (event.code == 0) {
+                recoverUnavailableVkCall(event.hash, event.code)
+                return
+            }
+            clearAutoJsFallbackActive()
+            updateLog(
+                "vk_auto_js_failed",
+                VkAutoFallbackPolicy.autoJsFailedLog("звонок недоступен (код ${event.code})"),
+                99,
+                true,
+            )
+            stop()
+            return
+        }
         val displayHash = displayVkHash(event.hash)
         val reason = when (event.code) {
             TunnelEventParser.CALL_NOT_FOUND_CODE -> "звонок не найден"
@@ -1598,6 +1642,9 @@ object TunnelManager {
     }
 
     private fun failStartLocked(key: String, message: String) {
+        if (currentParams?.vkHashMode == CsqttConstants.VkAutoHash.MODE_AUTO_JS) {
+            clearAutoJsFallbackActive()
+        }
         updateLog(key, message, 99, true)
         synchronized(pendingRoutingReload) {
             lifecycleState.requestStop()
@@ -1633,7 +1680,7 @@ object TunnelManager {
         val jsHashMode = params.vkHashMode == CsqttConstants.VkAutoHash.MODE_AUTO_JS
         val jsAuthMode = params.vkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS
         if (jsAuthMode && !jsHashMode) {
-            failStartLocked("vk_mode_error", "Режим «Авто ВК» требует режим хешей «Авто ВК»")
+            failStartLocked("vk_mode_error", "Ошибка подготовки VK-подключения")
             return
         }
         val apiHashMode = params.vkHashMode == CsqttConstants.VkAutoHash.MODE_AUTO_API
@@ -1920,7 +1967,21 @@ object TunnelManager {
                         }
                         val exitCode = initialExitCode
                             ?: runCatching { targetProcess.exitValue() }.getOrNull()
-                        val shouldRestart = lifecycleWantsRestart
+                        // auto_js — transient fallback с одним звонком: его
+                        // аварийный выход не превращаем в бесконечный crash-restart.
+                        val autoJsProcess =
+                            currentParams?.vkHashMode == CsqttConstants.VkAutoHash.MODE_AUTO_JS
+                        val shouldRestart = lifecycleWantsRestart && !autoJsProcess
+                        if (autoJsProcess && lifecycleWantsRestart) {
+                            updateLog(
+                                "vk_auto_js_failed",
+                                VkAutoFallbackPolicy.autoJsFailedLog(
+                                    "процесс завершился (код ${exitCode ?: "?"})",
+                                ),
+                                99,
+                                true,
+                            )
+                        }
                         val restartContext = activeContext()
                         val restartParams = if (restartContext == null) {
                             null
@@ -1972,6 +2033,14 @@ object TunnelManager {
                                 99,
                                 true,
                             )
+                            // auto_js: остановиться штатно, а не оставлять
+                            // «желание работать» без процесса и без retry.
+                            if (autoJsProcess) {
+                                clearAutoJsFallbackActive()
+                                // `scope` — жизнь объекта, а не сервиса: stop не
+                                // должен потеряться при destroy во время выхода.
+                                scope.launch { stop() }
+                            }
                         }
                     }
                 }
@@ -2478,6 +2547,8 @@ object TunnelManager {
     }
 
     fun stop(finishVkCalls: Boolean = false, notifyController: Boolean = true) {
+        // Флаг не сбрасываем здесь: явный START сделает это синхронно, а
+        // fire-and-forget clear мог бы обогнать fallback-set и потерять auto_js.
         val command = lifecycleCommand.incrementAndGet()
         stopping.value = true
         scope.launch {

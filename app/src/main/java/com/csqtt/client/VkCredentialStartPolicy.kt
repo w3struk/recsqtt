@@ -1,12 +1,12 @@
 package com.csqtt.client
 
 /**
- * Единственное условие, при котором авто-режимы не могут стартовать: в хранилище нет
+ * Единственное условие, при котором авто-режим не может стартовать: в хранилище нет
  * VK-токена. После санитайзера ссылка токена не несёт, поэтому панель — единственный
- * источник кредов, и без импорта новой ссылки «Авто API»/«Авто ВК» работать нечему.
+ * источник кредов, и без импорта новой ссылки подключаться нечему.
  *
  * Функция чистая и общая для сервиса и экрана настроек: текст причины обязан совпадать,
- * иначе пользователь видит одно сообщение при выборе режима и другое при запуске.
+ * иначе пользователь видит одно сообщение при импорте ссылки и другое при запуске.
  */
 internal object VkCredentialStartPolicy {
 
@@ -14,14 +14,9 @@ internal object VkCredentialStartPolicy {
         "Этот режим доступен со свежей ссылкой из панели: импортируйте её"
 
     /** `null` — запуск не блокируется этим правилом. Оба режима требуют токен. */
-    fun blockedReason(
-        hashMode: String,
-        authMode: String,
-        hasToken: Boolean,
-    ): String? {
+    fun blockedReason(hashMode: String, hasToken: Boolean): String? {
         val autoRequested = hashMode == CsqttConstants.VkAutoHash.MODE_AUTO_API ||
-            hashMode == CsqttConstants.VkAutoHash.MODE_AUTO_JS ||
-            authMode == CsqttConstants.VkAuth.MODE_AUTO_JS
+            hashMode == CsqttConstants.VkAutoHash.MODE_AUTO_JS
         if (!autoRequested || hasToken) return null
         return TOKEN_FROM_PANEL_MESSAGE
     }

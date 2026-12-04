@@ -70,6 +70,11 @@ private data class ResolvedVkHashes(
     val calls: List<VkCallEntry> = emptyList(),
 )
 
+private data class VkHashesAttempt(
+    val hashes: ResolvedVkHashes?,
+    val failure: VkAutoCallsFailure? = null,
+)
+
 class TunnelService : Service() {
     private sealed interface PrepareResult {
         data class Ready(val params: TunnelParams) : PrepareResult
@@ -184,6 +189,12 @@ class TunnelService : Service() {
                         // все чтения и записи идут по этому ID, даже если активный
                         // профиль сменят в полёте: старт собран из одного профиля.
                         val sessionProfile = store.profile.activeProfile.first()
+                        // Явный START при остановленном туннеле — новое подключение:
+                        // снова начинаем с auto_api. Повторный START поверх живого
+                        // auto_js не должен гасить restore-флаг.
+                        if (!TunnelManager.running.value) {
+                            setAutoFallbackActive(store, sessionProfile, false)
+                        }
                         val sessionSnapshot = store.profile.prepareSnapshot(sessionProfile)
                         if (sessionSnapshot == null) {
                             TunnelManager.starting.value = false
@@ -215,16 +226,11 @@ class TunnelService : Service() {
                         val requestedWorkers = intent.getIntExtra("workers_per_hash", 18)
                         val vkAuthMode = sanitizeVkAuthMode(intent.getStringExtra("vk_auth_mode"))
                         val configuredHashMode = sessionSnapshot.vkHashMode
-                        val accountAutoJs = vkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS
                         val maxWorkers = CsqttConstants.Tunnel.MAX_WORKERS
                         val workersPerHash = WorkerCountPolicy.normalize(requestedWorkers, maximum = maxWorkers)
                         TunnelManager.isLoggingEnabled = store.participantShowLogs.first()
-                        if (accountAutoJs) {
-                            store.profile.saveVkAuthMode(sessionProfile, CsqttConstants.VkAuth.MODE_AUTO_JS)
-                        }
                         val credentialBlocker = VkCredentialStartPolicy.blockedReason(
                             hashMode = configuredHashMode,
-                            authMode = vkAuthMode,
                             hasToken = store.profile.vkAccessToken(sessionProfile).isNotBlank(),
                         )
                         if (credentialBlocker != null) {
@@ -245,25 +251,17 @@ class TunnelService : Service() {
                             return@launch
                         }
                         if (!isCurrentStart(requestGeneration)) return@launch
-                        val resolvedHashes = resolveAutoHashes(
+                        val resolvedHashes = resolveVkWithFallback(
                             store,
                             workersPerHash,
                             profile = sessionProfile,
                             configuredHashMode = configuredHashMode,
-                            forcedMode = if (accountAutoJs) {
-                                CsqttConstants.VkAutoHash.MODE_AUTO_JS
-                            } else {
-                                null
-                            },
+                            resumeAutoJs = false,
                         )
                         if (resolvedHashes == null) {
                             TunnelManager.starting.value = false
-                            TunnelManager.updateLog(
-                                "vk_auto_calls_error",
-                                "Авто-режим: не удалось создать звонки VK (нет access token или ошибка VK)",
-                                99,
-                                true,
-                            )
+                            // Причина уже залогирована resolveVkWithFallback
+                            // (transient/недоступен/Авто ВК не поднялся).
                             launch(Dispatchers.Main) { if (isCurrentStart(requestGeneration)) stopTunnel(finishVkCalls = false) }
                             return@launch
                         }
@@ -277,7 +275,11 @@ class TunnelService : Service() {
                             sni = intent.getStringExtra("sni") ?: "",
                             password = intent.getStringExtra("connection_password") ?: "",
                             protocol = intent.getStringExtra("protocol") ?: "udp",
-                            vkAuthMode = vkAuthMode,
+                            vkAuthMode = if (resolvedHashes.mode == CsqttConstants.VkAutoHash.MODE_AUTO_JS) {
+                                CsqttConstants.VkAuth.MODE_AUTO_JS
+                            } else {
+                                vkAuthMode
+                            },
                             captchaMode = sanitizeCaptchaMode(intent.getStringExtra("captcha_mode")),
                             captchaSolveMethod = intent.getStringExtra("captcha_solve_method") ?: "auto",
                             fingerprint = intent.getStringExtra("fingerprint") ?: "firefox",
@@ -456,12 +458,10 @@ class TunnelService : Service() {
         val salt = newTunnelSessionId()
         val requestedVkAuthMode = sanitizeVkAuthMode(snapshot.vkAuthMode)
         val vkAuthMode = requestedVkAuthMode
-        val accountAutoJs = vkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS
         val workersPerHash = WorkerCountPolicy.normalize(snapshot.workersPerHash)
         val configuredHashMode = snapshot.vkHashMode
         val credentialBlocker = VkCredentialStartPolicy.blockedReason(
             hashMode = configuredHashMode,
-            authMode = vkAuthMode,
             hasToken = store.profile.vkAccessToken(profile).isNotBlank(),
         )
         if (credentialBlocker != null) {
@@ -482,16 +482,12 @@ class TunnelService : Service() {
         // остановить: без этой проверки мы выпустили бы звонки VK и потратили
         // generation для старта, который уже никто не ждёт.
         if (!isCurrent()) return PrepareResult.Stale
-        val resolvedHashes = resolveAutoHashes(
+        val resolvedHashes = resolveVkWithFallback(
             store,
             workersPerHash,
             profile = profile,
             configuredHashMode = configuredHashMode,
-            forcedMode = if (accountAutoJs) {
-                CsqttConstants.VkAutoHash.MODE_AUTO_JS
-            } else {
-                null
-            },
+            resumeAutoJs = true,
         )
         val params = TunnelParams(
             peer = source.peer,
@@ -504,7 +500,11 @@ class TunnelService : Service() {
             obfsMode = snapshot.obfsMode,
             turnTransport = snapshot.turnTransport,
             customTurnIps = snapshot.customTurnIps,
-            vkAuthMode = vkAuthMode,
+            vkAuthMode = if (resolvedHashes?.mode == CsqttConstants.VkAutoHash.MODE_AUTO_JS) {
+                CsqttConstants.VkAuth.MODE_AUTO_JS
+            } else {
+                vkAuthMode
+            },
             captchaMode = sanitizeCaptchaMode(snapshot.captchaMode),
             captchaSolveMethod = snapshot.captchaSolveMethod,
             fingerprint = snapshot.fingerprint,
@@ -525,12 +525,7 @@ class TunnelService : Service() {
         ) {
             return PrepareResult.Ready(params)
         }
-        TunnelManager.updateLog(
-            "connection_credentials_error",
-            "[ПОДКЛЮЧЕНИЕ] Не удалось получить VK-токен или создать звонки VK.",
-            99,
-            true,
-        )
+        // Причина уже залогирована resolveVkWithFallback; не дублируем.
         return PrepareResult.Fatal
     }
 
@@ -540,48 +535,233 @@ class TunnelService : Service() {
         profile: Int,
         configuredHashMode: String,
         forcedMode: String? = null,
-    ): ResolvedVkHashes? {
+    ): VkHashesAttempt {
         return when (val mode = forcedMode ?: configuredHashMode) {
             CsqttConstants.VkAutoHash.MODE_AUTO_API -> {
                 // Токен и user_id — только из хранилища: ссылка после импорта их не несёт.
                 val token = store.profile.vkAccessToken(profile)
                 val userId = store.profile.vkAccessTokenUserId(profile)
-                val result = VkAutoCallsManager.ensureCalls(
-                    applicationContext,
-                    token,
-                    workersPerHash,
-                    profile = profile,
-                    userId = userId,
-                )
-                    ?: return null
-                ResolvedVkHashes(
-                    result.hashes,
-                    result.needsWorkerRedistribution,
-                    mode,
-                    token,
-                    result.calls,
-                )
+                when (
+                    val outcome = VkAutoCallsManager.ensureCalls(
+                        applicationContext,
+                        token,
+                        workersPerHash,
+                        profile = profile,
+                        userId = userId,
+                    )
+                ) {
+                    is VkAutoCallsOutcome.Started -> VkHashesAttempt(
+                        ResolvedVkHashes(
+                            outcome.result.hashes,
+                            outcome.result.needsWorkerRedistribution,
+                            mode,
+                            token,
+                            outcome.result.calls,
+                        ),
+                    )
+                    is VkAutoCallsOutcome.Failed -> VkHashesAttempt(null, outcome.failure)
+                }
             }
 
             CsqttConstants.VkAutoHash.MODE_AUTO_JS -> {
                 val token = store.profile.vkAccessToken(profile)
-                if (token.isBlank()) return null
-                ResolvedVkHashes(
-                    "",
-                    true,
-                    mode,
-                    token,
-                )
+                if (token.isBlank()) {
+                    VkHashesAttempt(null, VkAutoCallsFailure.NO_TOKEN)
+                } else {
+                    VkHashesAttempt(
+                        ResolvedVkHashes(
+                            "",
+                            true,
+                            mode,
+                            token,
+                        ),
+                    )
+                }
             }
 
-            else -> null
+            else -> VkHashesAttempt(null, VkAutoCallsFailure.VK_REJECTED)
         }
+    }
+
+    /**
+     * Единая точка старта: `auto_api` первичный, `auto_js` — transient fallback.
+     * `resumeAutoJs` включается только для restore/reconnect того же профиля:
+     * иначе явный START снова начинает с `auto_api`.
+     */
+    private suspend fun resolveVkWithFallback(
+        store: SettingsStore,
+        workersPerHash: Int,
+        profile: Int,
+        configuredHashMode: String,
+        resumeAutoJs: Boolean,
+    ): ResolvedVkHashes? {
+        val previous = TunnelManager.getCurrentParams()
+        val persistedFallback = resumeAutoJs &&
+            previous == null &&
+            isAutoFallbackActive(store, profile)
+        val resumeFallback = shouldResumeAutoJs(
+            resumeAutoJs = resumeAutoJs,
+            currentProfile = previous?.profile,
+            currentHashMode = previous?.vkHashMode,
+            profile = profile,
+        ) || persistedFallback
+        if (resumeFallback) {
+            val resumed = resolveAutoHashes(
+                store,
+                workersPerHash,
+                profile,
+                configuredHashMode,
+                forcedMode = CsqttConstants.VkAutoHash.MODE_AUTO_JS,
+            ).hashes
+            if (resumed == null) {
+                setAutoFallbackActive(store, profile, false)
+                logVkFallbackFailure("не удалось продолжить Авто ВК")
+            }
+            return resumed
+        }
+
+        val primary = resolveAutoHashes(store, workersPerHash, profile, configuredHashMode)
+        if (primary.hashes != null) {
+            if (resumeAutoJs) {
+                setAutoFallbackActive(store, profile, false)
+            }
+            return primary.hashes
+        }
+
+        val failure = primary.failure ?: VkAutoCallsFailure.VK_REJECTED
+        val token = store.profile.vkAccessToken(profile)
+        val decision = VkAutoFallbackPolicy.onStartFailure(
+            failure = failure,
+            hasToken = token.isNotBlank(),
+            tokenInvalid = TunnelManager.isVkTokenInvalid(),
+        )
+        if (decision != VkFallbackDecision.FALLBACK) {
+            logVkFallbackUnavailable(decision)
+            return null
+        }
+
+        val message = VkAutoFallbackPolicy.startLog(VkAutoFallbackPolicy.failureReason(failure))
+        TunnelManager.updateLog("vk_auto_fallback_start", message, 60, false)
+        Log.i("CSQTT/VK", message)
+        setAutoFallbackActive(store, profile, true)
+        val fallback = resolveAutoHashes(
+            store,
+            workersPerHash,
+            profile,
+            configuredHashMode,
+            forcedMode = CsqttConstants.VkAutoHash.MODE_AUTO_JS,
+        ).hashes
+        if (fallback == null) {
+            setAutoFallbackActive(store, profile, false)
+            logVkFallbackFailure("не удалось создать звонок Авто ВК")
+        }
+        return fallback
+    }
+
+    private fun logVkFallbackUnavailable(decision: VkFallbackDecision) {
+        val reason = VkAutoFallbackPolicy.stopReason(decision)
+        val (key, message) = if (decision == VkFallbackDecision.STOP_TRANSIENT) {
+            "vk_auto_transient" to VkAutoFallbackPolicy.transientLog(reason)
+        } else {
+            "vk_auto_unavailable" to VkAutoFallbackPolicy.unavailableLog(reason)
+        }
+        TunnelManager.updateLog(key, message, 90, true)
+        Log.w("CSQTT/VK", message)
+    }
+
+    private fun logVkFallbackFailure(reason: String) {
+        val message = VkAutoFallbackPolicy.autoJsFailedLog(reason)
+        TunnelManager.updateLog("vk_auto_js_failed", message, 99, true)
+        Log.w("CSQTT/VK", message)
+    }
+
+    private suspend fun isAutoFallbackActive(store: SettingsStore, profile: Int): Boolean =
+        try {
+            store.profile.autoJsFallbackActive(profile)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("CSQTT/VK", "Не удалось прочитать fallback-флаг профиля $profile", e)
+            false
+        }
+
+    private suspend fun setAutoFallbackActive(
+        store: SettingsStore,
+        profile: Int,
+        active: Boolean,
+    ) {
+        try {
+            store.profile.saveAutoJsFallbackActive(profile, active)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("CSQTT/VK", "Не удалось сохранить fallback-флаг профиля $profile", e)
+        }
+    }
+
+    /**
+     * Рантайм-переход при исчерпании бюджета замен/стойки. Возвращает `true`,
+     * если процесс уже перезапущен с `auto_js`; `false` — вызывающий обязан
+     * остановить туннель.
+     */
+    private suspend fun tryFallbackFromAutoApi(
+        previous: TunnelParams,
+        store: SettingsStore,
+        profile: Int,
+        workers: Int,
+        reason: String,
+    ): Boolean {
+        val decision = VkAutoFallbackPolicy.onRuntimeExhausted(
+            failure = VkAutoCallsFailure.NO_CALLS,
+            hasToken = store.profile.vkAccessToken(profile).isNotBlank(),
+            tokenInvalid = TunnelManager.isVkTokenInvalid(),
+        )
+        if (decision != VkFallbackDecision.FALLBACK) {
+            logVkFallbackUnavailable(decision)
+            return false
+        }
+
+        val message = VkAutoFallbackPolicy.runtimeLog(reason)
+        TunnelManager.updateLog("vk_auto_fallback_runtime", message, 60, false)
+        Log.i("CSQTT/VK", message)
+        setAutoFallbackActive(store, profile, true)
+        val fallback = resolveAutoHashes(
+            store,
+            workers,
+            profile,
+            previous.vkHashMode,
+            forcedMode = CsqttConstants.VkAutoHash.MODE_AUTO_JS,
+        ).hashes
+        if (fallback == null) {
+            setAutoFallbackActive(store, profile, false)
+            logVkFallbackFailure("не удалось создать звонок Авто ВК")
+            return false
+        }
+
+        val nextGeneration = store.reserveConnectionGeneration(
+            proposed = if (previous.generationId == Long.MAX_VALUE) {
+                Long.MAX_VALUE
+            } else {
+                previous.generationId + 1
+            },
+        )
+        val next = previous.withAutoJsFallback(
+            token = fallback.accessToken,
+            generationId = nextGeneration,
+            sessionSalt = newTunnelSessionId(),
+        )
+        serviceScope.launch(Dispatchers.Main) {
+            TunnelManager.start(applicationContext, next, isSwitching = true)
+        }
+        return true
     }
 
     private fun recoverUnavailableVkCall(hash: String, code: Int) {
         // Токен отвергнут VK: ремонт остановлен. Ни бюджета замен, ни паузы,
         // ни нового calls.start — живые звонки и реестр уже сохранены выше.
         if (TunnelManager.isVkTokenInvalid()) {
+            // TokenInvalid обрабатывает TunnelManager: он логирует/останавливает
+            // auto_js один раз. Здесь не дублируем строку и не запускаем stop.
             TunnelManager.completeVkCallRecovery()
             return
         }
@@ -608,7 +788,7 @@ class TunnelService : Service() {
                 // активному: процесс и его звонки принадлежат снимку.
                 val sessionProfile = previous.profile.takeIf { it >= 0 } ?: activeProfile
                 val snapshot = store.profile.prepareSnapshot(sessionProfile) ?: return@launch
-                val vkHashMode = snapshot.vkHashMode
+                val vkHashMode = previous.vkHashMode
                 val source = resolveConnectionSource(store, sessionProfile) ?: return@launch
                 val accountAutoJs = previous.vkAuthMode == CsqttConstants.VkAuth.MODE_AUTO_JS ||
                     vkHashMode == CsqttConstants.VkAutoHash.MODE_AUTO_JS
@@ -616,14 +796,62 @@ class TunnelService : Service() {
                     snapshot.workersPerHash,
                     maximum = CsqttConstants.Tunnel.MAX_WORKERS,
                 )
+                // auto_js — единственный звонок. Код 0 — застой credential'а:
+                // ограниченный retry в том же режиме. Реальная смерть звонка/
+                // токена — стоп, без бесконечного resolveAutoHashes по кругу.
+                if (accountAutoJs) {
+                    if (code == 0) {
+                        if (!vkCallStallBudget.tryConsume()) {
+                            setAutoFallbackActive(store, sessionProfile, false)
+                            logVkFallbackFailure("застой Авто ВК: лимит повторов исчерпан")
+                            launch(Dispatchers.Main) { TunnelManager.stop() }
+                            return@launch
+                        }
+                        TunnelManager.updateLog(
+                            "vk_auto_stall_retry",
+                            "[VK] Авто ВК: застой credential'а · повтор через 30 с",
+                            36,
+                            false,
+                        )
+                        delay(30_000L)
+                        if (TunnelManager.getCurrentParams() == null) return@launch
+                        setAutoFallbackActive(store, sessionProfile, true)
+                        val retry = resolveAutoHashes(
+                            store,
+                            workers,
+                            sessionProfile,
+                            vkHashMode,
+                            forcedMode = CsqttConstants.VkAutoHash.MODE_AUTO_JS,
+                        ).hashes
+                        if (retry == null) {
+                            setAutoFallbackActive(store, sessionProfile, false)
+                            logVkFallbackFailure("не удалось повторить Авто ВК после застоя")
+                            launch(Dispatchers.Main) { TunnelManager.stop() }
+                            return@launch
+                        }
+                        val nextGeneration = store.reserveConnectionGeneration(
+                            proposed = if (previous.generationId == Long.MAX_VALUE) {
+                                Long.MAX_VALUE
+                            } else {
+                                previous.generationId + 1
+                            },
+                        )
+                        val next = previous.withAutoJsFallback(
+                            token = retry.accessToken,
+                            generationId = nextGeneration,
+                            sessionSalt = newTunnelSessionId(),
+                        )
+                        launch(Dispatchers.Main) {
+                            TunnelManager.start(applicationContext, next, isSwitching = true)
+                        }
+                        return@launch
+                    }
+                    setAutoFallbackActive(store, sessionProfile, false)
+                    logVkFallbackFailure("звонок Авто ВК недоступен (код $code)")
+                    launch(Dispatchers.Main) { TunnelManager.stop() }
+                    return@launch
+                }
                 val resolved = when {
-                    accountAutoJs -> resolveAutoHashes(
-                        store,
-                        workersPerHash = workers,
-                        profile = sessionProfile,
-                        configuredHashMode = vkHashMode,
-                        forcedMode = CsqttConstants.VkAutoHash.MODE_AUTO_JS,
-                    )
                     vkHashMode == CsqttConstants.VkAutoHash.MODE_AUTO_API -> {
                         val profile = sessionProfile
                         val callStore = VkCallStore(applicationContext)
@@ -665,12 +893,18 @@ class TunnelService : Service() {
                                 // текущем процессе: без перезапуска поток не вернётся, поэтому
                                 // перезапускаем, но с паузой (лимиты VK остывают) и бюджетом.
                                 if (!vkCallStallBudget.tryConsume()) {
-                                    TunnelManager.updateLog(
-                                        "vk_call_stall_budget",
-                                        "[ERR] Лимит повторов после застоя исчерпан — останавливаем туннель",
-                                        99,
-                                        true,
-                                    )
+                                    if (
+                                        tryFallbackFromAutoApi(
+                                            previous,
+                                            store,
+                                            sessionProfile,
+                                            workers,
+                                            "исчерпан лимит повторов после застоя",
+                                        )
+                                    ) {
+                                        return@launch
+                                    }
+                                    // failover/отказ уже залогирован выше.
                                     launch(Dispatchers.Main) { TunnelManager.stop() }
                                     return@launch
                                 }
@@ -688,12 +922,18 @@ class TunnelService : Service() {
                         }
                         if (replaceLink) {
                             if (!vkCallReplacementBudget.tryConsume()) {
-                                TunnelManager.updateLog(
-                                    "vk_call_replacement_budget",
-                                    "[ERR] Лимит замен звонков VK исчерпан — останавливаем туннель",
-                                    99,
-                                    true,
-                                )
+                                if (
+                                    tryFallbackFromAutoApi(
+                                        previous,
+                                        store,
+                                        sessionProfile,
+                                        workers,
+                                        "исчерпан лимит замен звонков",
+                                    )
+                                ) {
+                                    return@launch
+                                }
+                                // failover/отказ уже залогирован выше.
                                 launch(Dispatchers.Main) { TunnelManager.stop() }
                                 return@launch
                             }
@@ -709,12 +949,27 @@ class TunnelService : Service() {
                                 Log.w("TunnelService", "Не удалось убрать звонок $hash из реестра", e)
                             }
                         }
-                        resolveAutoHashes(
+                        val replacedAttempt = resolveAutoHashes(
                             store,
                             workersPerHash = workers,
                             profile = sessionProfile,
                             configuredHashMode = vkHashMode,
                         )
+                        val replaced = replacedAttempt.hashes
+                        if (
+                            replaced == null &&
+                            VkAutoFallbackPolicy.isFallbackable(replacedAttempt.failure) &&
+                            tryFallbackFromAutoApi(
+                                previous,
+                                store,
+                                sessionProfile,
+                                workers,
+                                "Авто API не дал замену звонка",
+                            )
+                        ) {
+                            return@launch
+                        }
+                        replaced
                     }
                     else -> null
                 } ?: return@launch
@@ -734,7 +989,11 @@ class TunnelService : Service() {
                     vkHashes = resolved.value,
                     workersPerHash = workers,
                     password = source.password,
-                    vkAuthMode = if (accountAutoJs) CsqttConstants.VkAuth.MODE_AUTO_JS else previous.vkAuthMode,
+                    vkAuthMode = if (resolved.mode == CsqttConstants.VkAutoHash.MODE_AUTO_JS) {
+                        CsqttConstants.VkAuth.MODE_AUTO_JS
+                    } else {
+                        previous.vkAuthMode
+                    },
                     generationId = nextGeneration,
                     sessionSalt = newTunnelSessionId(),
                     allowHashRedistribution = resolved.allowWorkerRedistribution,
@@ -1588,8 +1847,10 @@ class TunnelService : Service() {
     private fun sanitizeVkAuthMode(mode: String?): String {
         return when (mode?.lowercase()) {
             CsqttConstants.VkAuth.MODE_CAPTCHA -> CsqttConstants.VkAuth.MODE_CAPTCHA
-            CsqttConstants.VkAuth.MODE_AUTO_JS -> CsqttConstants.VkAuth.MODE_AUTO_JS
-            CsqttConstants.VkAuth.MODE_AUTO_API -> CsqttConstants.VkAuth.MODE_AUTO_API
+            // auto_js — только transient fallback, не persisted/intent значение.
+            CsqttConstants.VkAuth.MODE_AUTO_JS,
+            CsqttConstants.VkAuth.MODE_AUTO_API,
+            -> CsqttConstants.VkAuth.MODE_AUTO_API
             else -> CsqttConstants.VkAuth.MODE_AUTO_API
         }
     }
