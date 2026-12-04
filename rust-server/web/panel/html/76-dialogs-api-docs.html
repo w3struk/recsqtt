@@ -310,7 +310,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted);">
-                        Возвращает все группы: <code>id</code>, <code>name</code>, ограничение скорости <code>rate_limit_mbps</code>, привязанное правило <code>routing_rule_id</code> и постоянный <code>sub_uuid</code> групповой подписки.
+                        Возвращает все группы: <code>id</code>, <code>name</code>, ограничение скорости <code>rate_limit_mbps</code>, привязанное правило <code>routing_rule_id</code>, постоянный <code>sub_uuid</code> групповой подписки и маскированный <code>vk_token_preview</code> (первые/последние символы токена).
                     </p>
                 </div>
             </div>
@@ -323,7 +323,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Создаёт группу. <code>vk_token</code> и <code>vk_token_user_id</code> задают собственный VK-токен группы: он используется ссылками её клиентов и обязателен для публичной подписки. Токен write-only — он никогда не возвращается в ответах API; в ответе есть только <code>has_group_vk_token</code>. <code>vk_token_user_id</code> учитывается только вместе с непустым токеном.
+                        Создаёт группу. <code>vk_token</code> и <code>vk_token_user_id</code> задают собственный VK-токен группы: он используется ссылками её клиентов и обязателен для публичной подписки. Токен write-only — полный токен никогда не возвращается в ответах API; в ответе есть <code>has_group_vk_token</code> и маскированный <code>vk_token_preview</code> (первые/последние символы). <code>vk_token_user_id</code> учитывается только вместе с непустым токеном.
                     </p>
                     <pre class="api-code-block"><code>{ "name": "VIP Клиенты", "routing_rule_id": "", "vk_token": "vk1.a...", "vk_token_user_id": "123456789" }</code></pre>
                 </div>

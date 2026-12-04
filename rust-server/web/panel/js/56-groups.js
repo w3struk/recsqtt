@@ -138,15 +138,23 @@
             if (!isGroupInlineEditing) {
                 document.getElementById('groupDlgTitle').textContent = group.name || 'Группа';
             }
+            const vkPreview = group.has_group_vk_token ? (group.vk_token_preview || '') : '';
             const vkStatusEl = document.getElementById('groupVkTokenStatus');
             if (vkStatusEl) {
-                vkStatusEl.textContent = group.has_group_vk_token ? 'Токен задан' : 'Токен не задан';
+                vkStatusEl.textContent = group.has_group_vk_token
+                    ? (vkPreview ? 'Токен задан · ' + vkPreview : 'Токен задан')
+                    : 'Токен не задан';
                 vkStatusEl.style.color = group.has_group_vk_token ? 'var(--primary)' : 'var(--text-muted)';
             }
             const vkUserIdInput = document.getElementById('groupVkUserIdInput');
             if (vkUserIdInput) vkUserIdInput.value = group.vk_token_user_id || '';
             const vkTokenInput = document.getElementById('groupVkTokenInput');
-            if (vkTokenInput) vkTokenInput.value = '';
+            if (vkTokenInput) {
+                vkTokenInput.value = '';
+                vkTokenInput.placeholder = vkPreview
+                    ? 'Текущий: ' + vkPreview + ' · вставьте новый для замены'
+                    : 'Вставьте новый токен...';
+            }
             const groupClients = (window.clientsData || []).filter(c => c.group_id === window.currentViewingGroupId);
             let sumUp = 0, sumDown = 0, sumSessions = 0;
             for (const c of groupClients) {

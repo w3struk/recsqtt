@@ -64,3 +64,26 @@ pub(crate) fn group_vk_credentials<'a>(
         .filter(|token| !token.is_empty())?;
     Some((token, group.vk_token_user_id.as_deref().unwrap_or_default()))
 }
+
+/// Shows only the edges of a group token: the full token never leaves the DB.
+pub(crate) fn mask_vk_token(token: &str) -> String {
+    let chars: Vec<char> = token.chars().collect();
+    if chars.len() <= 12 {
+        return "…".to_owned();
+    }
+    let head: String = chars[..6].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mask_vk_token;
+
+    #[test]
+    fn mask_keeps_only_the_edges() {
+        assert_eq!(mask_vk_token("vk1.abcdefghijklmnop"), "vk1.ab…mnop");
+        assert_eq!(mask_vk_token("short"), "…");
+        assert_eq!(mask_vk_token(""), "…");
+    }
+}

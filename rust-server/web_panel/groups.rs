@@ -94,6 +94,7 @@ pub(crate) struct GroupInfo {
     pub(crate) vk_token_user_id: String,
     #[serde(default)]
     pub(crate) has_group_vk_token: bool,
+    pub(crate) vk_token_preview: String,
     pub(crate) member_count: usize,
     pub(crate) up: i64,
     pub(crate) down: i64,
@@ -116,13 +117,17 @@ pub(crate) async fn groups_get(State(state): State<WebState>) -> Response {
                 active_sessions += count_active_sessions(&state.app.sessions, _pass);
             }
         }
+        let group_token = group_vk_credentials(&group.id, &db);
         list.push(GroupInfo {
             id: group.id.clone(),
             name: group.name.clone(),
             routing_rule_id: group.routing_rule_id.clone(),
             sub_uuid: group.sub_uuid.clone(),
             vk_token_user_id: group.vk_token_user_id.clone().unwrap_or_default(),
-            has_group_vk_token: group_vk_credentials(&group.id, &db).is_some(),
+            has_group_vk_token: group_token.is_some(),
+            vk_token_preview: group_token
+                .map(|(token, _)| mask_vk_token(token))
+                .unwrap_or_default(),
             member_count,
             up,
             down,
@@ -182,13 +187,19 @@ pub(crate) async fn groups_create(
         vk_token_user_id,
     };
     // The token is write-only: never echo it back, not even to the panel that
-    // just saved it.
+    // just saved it. Only a masked preview leaves the server.
+    let vk_token_preview = group
+        .vk_token
+        .as_deref()
+        .map(mask_vk_token)
+        .unwrap_or_default();
     let response = serde_json::json!({
         "id": group.id,
         "name": group.name,
         "routing_rule_id": group.routing_rule_id,
         "sub_uuid": group.sub_uuid,
         "has_group_vk_token": has_group_vk_token,
+        "vk_token_preview": vk_token_preview,
         "vk_token_user_id": group.vk_token_user_id.clone().unwrap_or_default(),
     });
     let revision = {

@@ -75,6 +75,7 @@ async fn group_create_accepts_a_write_only_vk_token() {
     let group_id = group["id"].as_str().unwrap().to_owned();
     assert_eq!(group["has_group_vk_token"], true);
     assert_eq!(group["vk_token_user_id"], "111222");
+    assert_eq!(group["vk_token_preview"], "…");
     assert!(
         group.get("vk_token").is_none(),
         "the token must never be echoed: {group}"
@@ -194,6 +195,7 @@ async fn group_update_set_and_clear_vk_token_controls_group_subscription() {
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let list: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(list[0]["has_group_vk_token"], false);
+    assert_eq!(list[0]["vk_token_preview"], "");
 
     let response = fixture
         .request("GET", &format!("/{group_uuid}/sub-group"), Vec::new())
