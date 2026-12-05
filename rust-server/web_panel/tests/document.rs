@@ -22,6 +22,20 @@ fn main_client_table_refreshes_presence_badges() {
 }
 
 #[test]
+fn client_dialogs_carry_telegram_id_and_hide_duplicate_actions() {
+    let template = PANEL_HTML.as_str();
+    for id in ["new_telegram_id", "edit_telegram_id"] {
+        assert!(template.contains(&format!("id=\"{id}\"")), "missing {id}");
+    }
+    for id in ["edit_qrBtn", "edit_deleteBtn", "edit_statusBtn"] {
+        assert!(
+            !template.contains(&format!("id=\"{id}\"")),
+            "removed control {id} is still in the panel"
+        );
+    }
+}
+
+#[test]
 fn panel_template_uses_last_online_and_payload_window() {
     let template = PANEL_HTML.as_str();
     assert!(template.contains("last_online"));

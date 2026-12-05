@@ -15,6 +15,7 @@ fn client_info_serializes_presence_keys_in_snake_case() {
         ports: String::new(),
         ip: String::new(),
         name: String::new(),
+        telegram_id: String::new(),
         peer_port: 0,
         local_port: 0,
         group_id: String::new(),

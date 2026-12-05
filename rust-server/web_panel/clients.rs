@@ -42,6 +42,18 @@ pub(crate) fn client_token_view(
     }
 }
 
+/// Telegram user ids are numeric; an empty value clears the binding.
+fn normalize_telegram_id(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.len() > 20 || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("telegram_id должен содержать только цифры (до 20)");
+    }
+    Ok(trimmed.to_owned())
+}
+
 #[derive(Deserialize)]
 pub(crate) struct CreateClientRequest {
     pub(crate) name: String,
@@ -50,6 +62,8 @@ pub(crate) struct CreateClientRequest {
     pub(crate) workers: Option<u32>,
     #[serde(default)]
     pub(crate) password: Option<String>,
+    #[serde(default)]
+    pub(crate) telegram_id: Option<String>,
     #[serde(default, alias = "dtls_port")]
     pub(crate) peer_port: Option<u16>,
     #[serde(default)]
@@ -81,6 +95,8 @@ pub(crate) struct ClientInfo {
     pub(crate) ports: String,
     pub(crate) ip: String,
     pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) telegram_id: String,
     pub(crate) peer_port: u16,
     pub(crate) local_port: u16,
     #[serde(default)]
@@ -194,6 +210,7 @@ pub(crate) async fn clients_get(
                 ports: entry.ports.clone(),
                 ip: entry.ip.clone(),
                 name: entry.name.clone(),
+                telegram_id: entry.telegram_id.clone(),
                 peer_port: client_peer_port,
                 local_port: entry.local_port,
                 group_id: entry.group_id.clone(),
@@ -225,7 +242,9 @@ pub(crate) async fn clients_get(
         let q = s.trim().to_lowercase();
         if !q.is_empty() {
             list.retain(|c| {
-                c.name.to_lowercase().contains(&q) || c.password.to_lowercase().contains(&q)
+                c.name.to_lowercase().contains(&q)
+                    || c.password.to_lowercase().contains(&q)
+                    || c.telegram_id.to_lowercase().contains(&q)
             });
         }
     }
@@ -244,6 +263,10 @@ pub(crate) async fn clients_create(
     if request.days < 0 || request.days > 3650 {
         return (StatusCode::BAD_REQUEST, "days must be 0..3650").into_response();
     }
+    let telegram_id = match normalize_telegram_id(request.telegram_id.as_deref().unwrap_or("")) {
+        Ok(value) => value,
+        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+    };
 
     let default_peer_port = state.app.listen.port();
     let peer_port = request.peer_port.unwrap_or(default_peer_port);
@@ -351,6 +374,7 @@ pub(crate) async fn clients_create(
                 ports,
                 is_deactivated: false,
                 name: client_name,
+                telegram_id: telegram_id.clone(),
                 dtls_port: peer_port,
                 wg_port: 0,
                 local_port,
@@ -379,6 +403,7 @@ pub(crate) async fn clients_create(
         "reload_error": reload_error,
         "link": link,
         "sub_uuid": sub_uuid,
+        "telegram_id": telegram_id,
         "vk_token_id": token_id,
     }))
     .into_response()
@@ -399,6 +424,13 @@ pub(crate) async fn client_update(
     let validated_workers = match validate_workers(request.workers) {
         Ok(w) => w,
         Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
+    };
+    let telegram_id = match request.telegram_id.as_deref() {
+        Some(raw) => match normalize_telegram_id(raw) {
+            Ok(value) => Some(value),
+            Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+        },
+        None => None,
     };
 
     let host = resolve_client_host(&headers, &state).await;
@@ -467,6 +499,9 @@ pub(crate) async fn client_update(
             entry.token_id = token_id;
         }
         entry.workers = validated_workers;
+        if let Some(telegram_id) = telegram_id {
+            entry.telegram_id = telegram_id;
+        }
         let affected = if rule_binding_changed {
             vec![password.clone()]
         } else {
@@ -628,6 +663,7 @@ pub(crate) async fn client_get(
                 entry.ip.clone()
             },
             name: entry.name.clone(),
+            telegram_id: entry.telegram_id.clone(),
             peer_port: client_peer_port,
             local_port: entry.local_port,
             group_id: entry.group_id.clone(),

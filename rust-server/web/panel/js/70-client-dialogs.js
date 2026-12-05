@@ -3,6 +3,7 @@
             const scopeClients = window.clientsData || [];
             document.getElementById('cname').value = generateUniqueClientName(scopeClients.map(c => c.name));
             document.getElementById('days').value = '30';
+            document.getElementById('new_telegram_id').value = '';
             const workersInput = document.getElementById('new_workers');
             if (workersInput) workersInput.value = '0';
             const groupSelect = document.getElementById('new_group');
@@ -64,7 +65,8 @@
                     name: name,
                     group_id: targetGid,
                     days: +document.getElementById('days').value,
-                    workers: workersVal
+                    workers: workersVal,
+                    telegram_id: (document.getElementById('new_telegram_id')?.value || '').trim()
                 };
                 if (selectedTokenId) payload.vk_token_id = selectedTokenId;
                 let r = await api("/api/clients", {
@@ -86,6 +88,7 @@
             activeClient = c;
 
             document.getElementById('edit_name').value = c.name || '';
+            document.getElementById('edit_telegram_id').value = c.telegram_id || '';
             const groupSelect = document.getElementById('edit_group');
             if (groupSelect) {
                 groupSelect.innerHTML = '<option value="">Без группы</option>' + (window.groupsData || []).map(g =>
@@ -121,8 +124,6 @@
                 linkErrorEl.textContent = c.link_error || '';
                 linkErrorEl.style.display = c.link_error ? 'block' : 'none';
             }
-            document.getElementById('edit_statusBtn').innerHTML = c.active ? 'Выкл' : 'Вкл';
-
             document.getElementById('editDlg').showModal();
         }
 
@@ -157,31 +158,11 @@
             }
         }
 
-        async function executeToggle() {
-            if (!activeClient) return;
-            let r = await api("/api/clients/" + encodeURIComponent(activeClient.password) + "/toggle", {method: "POST"});
-            if (r.ok) {
-                showToast("Статус изменен");
-                document.getElementById('editDlg').close();
-                loadClients();
-            }
-        }
-
         async function executeUnbind() {
             if (!activeClient) return;
             let r = await api("/api/clients/" + encodeURIComponent(activeClient.password) + "/unbind", {method: "POST"});
             if (r.ok) {
                 showToast("Привязка сброшена");
-                document.getElementById('editDlg').close();
-                loadClients();
-            }
-        }
-
-        async function executeDelete() {
-            if (!activeClient) return;
-            let r = await api("/api/clients/" + encodeURIComponent(activeClient.password), {method: "DELETE"});
-            if (r.ok) {
-                showToast("Доступ удален");
                 document.getElementById('editDlg').close();
                 loadClients();
             }
@@ -206,7 +187,8 @@
                     days: +document.getElementById('edit_days').value,
                     peer_port: activeClient.peer_port || window.serverDefaultPeerPort || 46000,
                     local_port: activeClient.local_port || 0,
-                    workers: parseInt(document.getElementById('edit_workers')?.value || '0', 10) || 0
+                    workers: parseInt(document.getElementById('edit_workers')?.value || '0', 10) || 0,
+                    telegram_id: (document.getElementById('edit_telegram_id')?.value || '').trim()
                 };
                 // Не снимаем назначение, если реестр не загрузился: селект пуст,
                 // и null стёр бы токен при правке несвязанного поля.

@@ -36,7 +36,7 @@ Cookie `csqtt_session` работает для браузера, но для и�
 | `GET` | `/api/clients` | Список клиентов; фильтры `group_id`, `active`, `search` |
 | `POST` | `/api/clients` | Создать клиента |
 | `GET` | `/api/clients/{password}` | Один клиент |
-| `POST` | `/api/clients/{password}` | Обновить имя, срок, порт, группу или токен |
+| `POST` | `/api/clients/{password}` | Обновить имя, срок, порт, группу, Telegram ID или токен |
 | `DELETE` | `/api/clients/{password}` | Удалить клиента и разорвать сессии |
 | `POST` | `/api/clients/{password}/extend` | Продлить срок |
 | `POST` | `/api/clients/{password}/toggle` | Включить или выключить |
@@ -53,6 +53,7 @@ curl -X POST https://vpn.example.com/api/clients \
   -d '{
     "name": "TelegramUser",
     "days": 30,
+    "telegram_id": "123456789",
     "group_id": "grp_...",
     "vk_token_id": "vkt_...",
     "workers": 20
@@ -64,6 +65,7 @@ curl -X POST https://vpn.example.com/api/clients \
 - `days` — `0` (бессрочно) до `3650`;
 - `workers` — `0` (клиентские) или `3–100`;
 - `password` — необязательный свой пароль, минимум 4 символа;
+- `telegram_id` — необязательный числовой ID пользователя для Telegram-бота (только цифры, до 20); пустая строка очищает значение при обновлении;
 - `peer_port` — необязательный UDP-порт;
 - `group_id` — необязательная группа;
 - `vk_token_id` — токен из реестра; отсутствие поля означает наследование токена группы, `null`/`""` снимает клиентский токен.

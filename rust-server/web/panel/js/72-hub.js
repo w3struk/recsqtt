@@ -216,20 +216,3 @@
             renderVkTokensPage();
             showToast('Токен удалён');
         }
-
-        async function copyHubClientLink(password, btn = null) {
-            const client = (window.clientsData || []).find(c => c.password === password);
-            if (!client) return;
-            const link = client.link || '';
-            if (!link) { showToast(client.link_error || 'Ссылка клиента недоступна', "error"); return; }
-            if (await copyToClipboard(link)) {
-                showToast("Ссылка скопирована");
-                if (btn) {
-                    const orig = btn.innerHTML;
-                    btn.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" style="stroke:var(--success)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
-                    setTimeout(() => { btn.innerHTML = orig; }, 1500);
-                }
-            } else {
-                showToast("Не удалось скопировать", "error");
-            }
-        }

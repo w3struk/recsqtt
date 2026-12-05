@@ -76,7 +76,7 @@
             if (!query) return true;
             const group = clientGroupName(client);
             return calcMatchScore(client.name, query) > 0
-                || calcMatchScore(client.password, query) > 0
+                || calcMatchScore(client.telegram_id, query) > 0
                 || (group ? calcMatchScore(group, query) > 0 : false);
         }
 

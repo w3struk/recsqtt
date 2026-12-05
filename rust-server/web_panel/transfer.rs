@@ -91,6 +91,8 @@ pub(crate) struct ImportGroup {
 pub(crate) struct ExportClientEntry {
     pub(crate) password: String,
     pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) telegram_id: String,
     pub(crate) expires_at: i64,
     pub(crate) down_bytes: i64,
     pub(crate) up_bytes: i64,
@@ -124,6 +126,7 @@ pub(crate) async fn api_export_get(State(state): State<WebState>) -> impl IntoRe
         .map(|(pwd, entry)| ExportClientEntry {
             password: pwd.clone(),
             name: entry.name.clone(),
+            telegram_id: entry.telegram_id.clone(),
             expires_at: entry.expires_at,
             down_bytes: entry.down_bytes,
             up_bytes: entry.up_bytes,
@@ -384,6 +387,7 @@ pub(crate) async fn api_import_post(
                         ports: c.ports,
                         is_deactivated: c.is_deactivated,
                         name: client_name,
+                        telegram_id: c.telegram_id,
                         dtls_port: c.dtls_port,
                         wg_port: 0,
                         local_port: c.local_port,

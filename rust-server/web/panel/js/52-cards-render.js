@@ -67,10 +67,7 @@
 
         function clientActionButtons(c, compact) {
             const password = esc(c.password || '');
-            const link = c.link ? `
-                <button type="button" class="icon-btn" title="Копировать ссылку" aria-label="Копировать ссылку" onclick="event.stopPropagation(); copyHubClientLink('${password}', this)">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-                </button>
+            const qr = c.link ? `
                 <button type="button" class="icon-btn" title="QR-код" aria-label="QR-код" onclick="event.stopPropagation(); openQrModalForClient('${password}')">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
                 </button>` : '';
@@ -86,7 +83,7 @@
                 <button type="button" class="icon-btn danger" title="Удалить" aria-label="Удалить" onclick="event.stopPropagation(); deleteClientRow('${password}')">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                 </button>`;
-            return `${link}${sub}
+            return `${qr}${sub}
                 <button type="button" class="icon-btn" title="Редактировать" aria-label="Редактировать" onclick="event.stopPropagation(); openEditClientDlgByPassword('${password}')">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
                 </button>${remove}`;
@@ -97,7 +94,10 @@
             const linkError = (!c.link && c.link_error)
                 ? `<span class="cell-sub is-danger" title="${esc(c.link_error)}">ссылка недоступна</span>`
                 : '';
-            return `<div class="client-cell"><div class="client-avatar"${sizeClass}>${esc(clientInitials(c.name))}</div><div style="min-width:0"><div class="client-name" title="${esc(c.name || 'Клиент')}">${esc(c.name || 'Клиент')}</div><div class="client-pass">@${esc(c.password || '')}</div>${linkError}</div></div>`;
+            const telegram = String(c.telegram_id || '').trim();
+            const telegramTitle = telegram ? 'Telegram ID: ' + telegram : 'Telegram ID не указан';
+            const telegramLine = `<div class="client-pass" title="${esc(telegramTitle)}">tg: ${esc(telegram || '—')}</div>`;
+            return `<div class="client-cell"><div class="client-avatar"${sizeClass}>${esc(clientInitials(c.name))}</div><div style="min-width:0"><div class="client-name" title="${esc(c.name || 'Клиент')}">${esc(c.name || 'Клиент')}</div>${telegramLine}${linkError}</div></div>`;
         }
 
         function clientStatusBadge(c) {

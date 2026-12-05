@@ -78,13 +78,14 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Создает ключ доступа. Если <code>password</code> не указан, сервер сгенерирует надежный криптостойкий пароль. В ответе возвращаются готовая ссылка <code>link</code> (<code>csqtt://...</code>) и срок <code>expires</code>. Ссылка всегда содержит эффективный VK токен: сначала токен клиента из реестра, иначе токен группы. Если ни того, ни другого нет, клиент не создаётся и возвращается <code>400</code> с текстом <code>нужен VK-токен клиента или группы</code>.
+                        Создает ключ доступа. Если <code>password</code> не указан, сервер сгенерирует надежный криптостойкий пароль. Необязательный <code>telegram_id</code> — числовой ID пользователя для Telegram-бота (только цифры, до 20). В ответе возвращаются готовая ссылка <code>link</code> (<code>csqtt://...</code>) и срок <code>expires</code>. Ссылка всегда содержит эффективный VK токен: сначала токен клиента из реестра, иначе токен группы. Если ни того, ни другого нет, клиент не создаётся и возвращается <code>400</code> с текстом <code>нужен VK-токен клиента или группы</code>.
                     </p>
                     <div class="api-code-label">Тело запроса (JSON):</div>
                     <pre class="api-code-block"><code>{
   "name": "Пользователь @username",
   "days": 30,                     // 0 = бессрочно, 1..3650 = дней
   "password": "custom_pass",       // опционально (мин. 4 символа)
+  "telegram_id": "123456789",     // опционально (только цифры, до 20)
   "peer_port": 46000,             // опционально (UDP порт)
   "group_id": "group_id_here",     // опционально (привязка к группе)
   "vk_token_id": "vkt_..."         // опционально: токен из реестра; нет поля = наследовать токен группы
@@ -105,7 +106,7 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px;">
-                        Возвращает массив клиентов: расход трафика, статус активности, срок, <code>ip</code>, <code>sub_uuid</code> и <code>link</code>. Эффективный токен описан полями <code>token_id</code>, <code>token_user_id</code>, <code>token_preview</code> и <code>token_source</code> (<code>client</code>, <code>group</code> или <code>none</code>).
+                        Возвращает массив клиентов: расход трафика, статус активности, срок, <code>ip</code>, <code>telegram_id</code>, <code>sub_uuid</code> и <code>link</code>. Эффективный токен описан полями <code>token_id</code>, <code>token_user_id</code>, <code>token_preview</code> и <code>token_source</code> (<code>client</code>, <code>group</code> или <code>none</code>).
                     </p>
                     <p style="font-size: 11px; color: var(--primary);">
                         Фильтры (Query): <code>?group_id={id|root}</code>, <code>?active=true|false</code>, <code>?search=текст</code>.
@@ -134,9 +135,9 @@
                 </div>
                 <div class="api-card-body">
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                        Изменение имени, срока, UDP-порта, группы или VK-токена. <code>vk_token_id</code> — id записи реестра: поле отсутствует — оставить назначение, <code>null</code>/<code>""</code> — снять клиентский токен и наследовать групповой, id — назначить запись. Ссылка пересобирается с эффективным токеном; если его нет, метаданные сохраняются, ответ <code>200</code>, <code>link</code> пустой, причина в <code>link_error</code>:
+                        Изменение имени, Telegram ID, срока, UDP-порта, группы или VK-токена. <code>telegram_id</code> — только цифры (до 20); отсутствие поля оставляет значение, <code>""</code> очищает. <code>vk_token_id</code> — id записи реестра: поле отсутствует — оставить назначение, <code>null</code>/<code>""</code> — снять клиентский токен и наследовать групповой, id — назначить запись. Ссылка пересобирается с эффективным токеном; если его нет, метаданные сохраняются, ответ <code>200</code>, <code>link</code> пустой, причина в <code>link_error</code>:
                     </p>
-                    <pre class="api-code-block"><code>{ "name": "Новое Имя", "days": 60, "peer_port": 46000, "group_id": "", "vk_token_id": "vkt_..." }</code></pre>
+                    <pre class="api-code-block"><code>{ "name": "Новое Имя", "days": 60, "telegram_id": "123456789", "peer_port": 46000, "group_id": "", "vk_token_id": "vkt_..." }</code></pre>
                 </div>
             </div>
 

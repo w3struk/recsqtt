@@ -540,3 +540,166 @@ async fn client_update_rejects_an_unknown_token_id() {
         Some("vkt_client")
     );
 }
+
+#[tokio::test]
+async fn clients_store_telegram_id_on_create_and_update() {
+    let mut db = Database::default();
+    db.vk_tokens.insert(
+        "vkt_tg".to_owned(),
+        model::VkToken {
+            id: "vkt_tg".to_owned(),
+            user_id: "777".to_owned(),
+            token: "vk1.telegram".to_owned(),
+        },
+    );
+    let fixture = Fixture::new(db).await;
+
+    let response = fixture
+        .request(
+            "POST",
+            "/api/clients",
+            serde_json::to_vec(&json!({
+                "name": "С телеграмом",
+                "days": 0,
+                "vk_token_id": "vkt_tg",
+                "telegram_id": "123456789"
+            }))
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let created: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(created["telegram_id"], "123456789");
+    let password = created["password"].as_str().unwrap().to_owned();
+
+    let response = fixture.request("GET", "/api/clients", Vec::new()).await;
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let list: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(list[0]["telegram_id"], "123456789");
+
+    let response = fixture.request("GET", "/api/export", Vec::new()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let export: Value = serde_json::from_slice(&body).unwrap();
+    let exported = export["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|client| client["password"].as_str() == Some(password.as_str()))
+        .expect("exported client");
+    assert_eq!(exported["telegram_id"], "123456789");
+
+    let target = Fixture::new(Database::default()).await;
+    let response = target
+        .request("POST", "/api/import", serde_json::to_vec(&export).unwrap())
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        target.app.db.read().await.passwords[&password].telegram_id,
+        "123456789"
+    );
+
+    let response = fixture
+        .request(
+            "POST",
+            &format!("/api/clients/{password}"),
+            serde_json::to_vec(&json!({
+                "name": "С телеграмом",
+                "days": 0,
+                "telegram_id": "987654321"
+            }))
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = fixture
+        .request("GET", &format!("/api/clients/{password}"), Vec::new())
+        .await;
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let client: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(client["telegram_id"], "987654321");
+
+    let response = fixture
+        .request(
+            "POST",
+            &format!("/api/clients/{password}"),
+            serde_json::to_vec(&json!({
+                "name": "С телеграмом",
+                "days": 0,
+                "telegram_id": ""
+            }))
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = fixture
+        .request("GET", &format!("/api/clients/{password}"), Vec::new())
+        .await;
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let client: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(client["telegram_id"], "");
+}
+
+#[tokio::test]
+async fn clients_reject_non_numeric_telegram_id() {
+    let mut db = Database::default();
+    db.vk_tokens.insert(
+        "vkt_tg".to_owned(),
+        model::VkToken {
+            id: "vkt_tg".to_owned(),
+            user_id: "777".to_owned(),
+            token: "vk1.telegram".to_owned(),
+        },
+    );
+    let fixture = Fixture::new(db).await;
+    let response = fixture
+        .request(
+            "POST",
+            "/api/clients",
+            serde_json::to_vec(&json!({
+                "name": "Плохой id",
+                "days": 0,
+                "vk_token_id": "vkt_tg",
+                "telegram_id": "12a"
+            }))
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("только цифры"));
+    assert!(fixture.app.db.read().await.passwords.is_empty());
+}
+
+#[tokio::test]
+async fn clients_update_rejects_non_numeric_telegram_id() {
+    const CLIENT: &str = "TelegramGuard01";
+    let mut db = Database::default();
+    db.passwords.insert(
+        CLIENT.to_owned(),
+        PasswordEntry {
+            name: "Клиент".to_owned(),
+            telegram_id: "111".to_owned(),
+            ..Default::default()
+        },
+    );
+    let fixture = Fixture::new(db).await;
+    let response = fixture
+        .request(
+            "POST",
+            &format!("/api/clients/{CLIENT}"),
+            serde_json::to_vec(&json!({
+                "name": "Клиент",
+                "days": 0,
+                "telegram_id": "12a"
+            }))
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        fixture.app.db.read().await.passwords[CLIENT].telegram_id,
+        "111"
+    );
+}

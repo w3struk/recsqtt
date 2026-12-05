@@ -5,6 +5,11 @@
             <input id="cname" maxlength="128">
         </div>
         <div class="input-group">
+            <label for="new_telegram_id">Telegram ID</label>
+            <input id="new_telegram_id" inputmode="numeric" maxlength="20" autocomplete="off" spellcheck="false" placeholder="Например: 123456789">
+            <div class="field-hint">Необязательно. Числовой ID пользователя для Telegram-бота.</div>
+        </div>
+        <div class="input-group">
             <label for="new_group">Группа</label>
             <select id="new_group" onchange="updateNewClientTokenHint()">
                 <option value="">Без группы</option>
@@ -43,6 +48,12 @@
         <div class="input-group">
             <label for="edit_name">Имя клиента</label>
             <input id="edit_name" maxlength="128">
+        </div>
+
+        <div class="input-group">
+            <label for="edit_telegram_id">Telegram ID</label>
+            <input id="edit_telegram_id" inputmode="numeric" maxlength="20" autocomplete="off" spellcheck="false" placeholder="Например: 123456789">
+            <div class="field-hint">Числовой ID пользователя для Telegram-бота. Пусто — не привязан.</div>
         </div>
 
         <div class="input-group">
@@ -86,8 +97,6 @@
         </div>
 
         <div class="dlg-actions" style="margin-top: 16px;">
-            <button class="btn btn-ghost" id="edit_deleteBtn" style="color: var(--danger);" onclick="executeDelete()"><span class="hide-mobile">Удалить</span><span class="show-mobile">Удал.</span></button>
-            <button class="btn btn-ghost" id="edit_statusBtn" style="color: var(--primary);" onclick="executeToggle()">Выкл</button>
             <button class="btn btn-primary" onclick="saveClientChanges()" id="edit_saveBtn"><span class="hide-mobile">Сохранить</span><span class="show-mobile">Сохр.</span></button>
         </div>
     </dialog>

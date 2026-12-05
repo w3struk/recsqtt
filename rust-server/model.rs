@@ -110,6 +110,10 @@ pub struct PasswordEntry {
     pub is_deactivated: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// Numeric Telegram user id for the future bot integration; empty means
+    /// "not linked". Additive column: old snapshots read it as empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub telegram_id: String,
     pub dtls_port: u16,
     pub wg_port: u16,
     pub local_port: u16,
@@ -798,6 +802,7 @@ CREATE TABLE IF NOT EXISTS passwords (
     ports          TEXT    NOT NULL DEFAULT '',
     is_deactivated INTEGER NOT NULL DEFAULT 0,
     name           TEXT    NOT NULL DEFAULT '',
+    telegram_id    TEXT    NOT NULL DEFAULT '',
     dtls_port      INTEGER NOT NULL DEFAULT 0,
     wg_port        INTEGER NOT NULL DEFAULT 0,
     local_port     INTEGER NOT NULL DEFAULT 0,
@@ -1299,6 +1304,14 @@ fn ensure_password_columns(connection: &Connection) -> Result<()> {
             )
             .context("add last_online column")?;
     }
+    if !columns.iter().any(|column| column == "telegram_id") {
+        connection
+            .execute(
+                "ALTER TABLE passwords ADD COLUMN telegram_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .context("add telegram_id column")?;
+    }
     Ok(())
 }
 
@@ -1480,8 +1493,8 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
                     password, ip, expires_at, down_bytes, up_bytes,
                     ports, is_deactivated, name,
                     dtls_port, wg_port, local_port, group_id, routing_rule_id, sub_uuid, workers,
-                    last_online, token_id
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                    last_online, token_id, telegram_id
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
                 ON CONFLICT(password) DO UPDATE SET
                     ip = excluded.ip,
                     expires_at = excluded.expires_at,
@@ -1498,7 +1511,8 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
                     routing_rule_id = excluded.routing_rule_id,
                     sub_uuid = excluded.sub_uuid,
                     workers = excluded.workers,
-                    token_id = excluded.token_id",
+                    token_id = excluded.token_id,
+                    telegram_id = excluded.telegram_id",
             )
             .context("prepare passwords insert")?;
         for (password, entry) in &db.passwords {
@@ -1521,6 +1535,7 @@ fn write_database_snapshot(connection: &mut Connection, db: &Database) -> Result
                     entry.workers.map(|w| w as i64),
                     entry.last_online,
                     entry.token_id.as_deref(),
+                    entry.telegram_id,
                 ])
                 .with_context(|| format!("write password {}", secret_tag(password)))?;
         }
@@ -1611,7 +1626,7 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
                 "SELECT password, ip, expires_at, down_bytes, up_bytes,
                         ports, is_deactivated, name,
                         dtls_port, wg_port, local_port, group_id, routing_rule_id, sub_uuid, workers,
-                        last_online, token_id
+                        last_online, token_id, telegram_id
                  FROM passwords",
             )
             .context("prepare passwords select")?;
@@ -1645,6 +1660,7 @@ fn read_database_snapshot(config_dir: &Path) -> Result<Database> {
                 sub_uuid,
                 workers,
                 token_id: row.get::<_, Option<String>>(16).ok().flatten(),
+                telegram_id: row.get::<_, String>(17).unwrap_or_default(),
             };
             db.passwords.insert(password, entry);
         }
@@ -1970,6 +1986,50 @@ mod tests {
         db.passwords
             .insert("imported-1".into(), entry("10.66.67.2"));
         assert_eq!(super::import_ip(&db, "10.66.67.2"), "10.66.67.4");
+    }
+
+    #[test]
+    fn telegram_id_survives_a_snapshot_roundtrip() {
+        let directory = temp_dir("telegram-id-roundtrip");
+        let mut db = Database::default();
+        db.passwords.insert(
+            "telegram-client".to_owned(),
+            PasswordEntry {
+                name: "Клиент".to_owned(),
+                telegram_id: "123456789".to_owned(),
+                ..Default::default()
+            },
+        );
+        save_database(&directory, &db).unwrap();
+        let loaded = load_database(&directory).unwrap();
+        assert_eq!(loaded.passwords["telegram-client"].telegram_id, "123456789");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn existing_schema_four_database_gains_telegram_id() {
+        let directory = temp_dir("telegram-id-migration");
+        {
+            let connection =
+                rusqlite::Connection::open(directory.join(super::DATABASE_FILE)).unwrap();
+            connection.execute_batch(super::DATABASE_SCHEMA).unwrap();
+            // Mimic a 2.5.4 database: schema 4, passwords without telegram_id.
+            connection
+                .execute_batch(
+                    "ALTER TABLE passwords DROP COLUMN telegram_id;
+                     INSERT INTO meta (key, value) VALUES ('schema_version', '4');
+                     INSERT INTO passwords (password, ip, name)
+                         VALUES ('legacy-client', '10.66.67.2', 'Клиент');",
+                )
+                .unwrap();
+        }
+        let mut db = load_database(&directory).unwrap();
+        assert_eq!(db.passwords["legacy-client"].telegram_id, "");
+        db.passwords.get_mut("legacy-client").unwrap().telegram_id = "123456789".to_owned();
+        save_database(&directory, &db).unwrap();
+        let loaded = load_database(&directory).unwrap();
+        assert_eq!(loaded.passwords["legacy-client"].telegram_id, "123456789");
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

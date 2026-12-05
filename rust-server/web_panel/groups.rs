@@ -74,6 +74,7 @@ pub(crate) async fn group_clients_get(
                     entry.ip.clone()
                 },
                 name: entry.name.clone(),
+                telegram_id: entry.telegram_id.clone(),
                 peer_port: client_peer_port,
                 local_port: entry.local_port,
                 group_id: entry.group_id.clone(),
