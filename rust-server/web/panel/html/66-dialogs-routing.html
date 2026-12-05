@@ -1,19 +1,3 @@
-    <dialog id="routingRulesDlg" style="max-width: 680px; width: min(680px, calc(100% - 24px)); max-height: 85vh; overflow-y: auto;">
-        <div class="dlg-header" style="align-items: center; justify-content: space-between; gap: 10px;">
-            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                <h2 style="margin: 0;">Управление маршрутизацией</h2>
-                <button class="btn btn-primary" style="font-size: 13px; padding: 4px 12px; height: 32px; white-space: nowrap;" onclick="openEditRoutingRuleDlg(null)">+ Создать правило</button>
-            </div>
-            <button class="close-btn" onclick="document.getElementById('routingRulesDlg').close()">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-            </button>
-        </div>
-        <p style="font-size: 13px; color: var(--text-muted); margin: 8px 0 16px; line-height: 1.5;">
-            Правила маршрутизации автоматически передаются клиенту Android при подключении (через TUNCONF). При назначении правила клиенту вкладка «Исключения» в приложении скрывается, а правила применяются сервером.
-        </p>
-        <div id="routingRulesList" style="display: flex; flex-direction: column; gap: 12px;"></div>
-    </dialog>
-
     <dialog id="editRoutingRuleDlg" style="max-width: 620px; width: min(620px, calc(100% - 24px)); max-height: 85vh; overflow-y: auto;">
         <div class="dlg-header">
             <h2 id="editRoutingRuleTitle">Правило маршрутизации</h2>

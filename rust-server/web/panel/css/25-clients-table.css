@@ -1,54 +1,163 @@
-        .section-header { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 16px; }
-        .clients-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
-        .clients-tb-links-btn { color: var(--primary); border: 1px solid color-mix(in srgb, var(--primary) 40%, transparent); white-space: nowrap; flex-shrink: 0; order: 1; }
-        .panel-search-wrapper { flex: 1 1 240px; max-width: 440px; min-width: 180px; position: relative; order: 2; }
-        .panel-search-input { width: 100%; height: 38px; padding: 0 32px 0 34px; border-radius: 9px; background: var(--surface); border: 1px solid var(--border); color: var(--text-main); font-size: 13px; outline: none; transition: border-color 0.2s, background 0.2s, box-shadow 0.2s; }
+        /* Page Head */
+        .page-head { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 20px; flex-wrap: wrap; gap: 12px; }
+        .page-title { font-size: 26px; font-weight: 700; color: var(--text-main); margin: 0 0 4px 0; letter-spacing: -0.02em; }
+        .page-sub { font-size: 14px; color: var(--text-muted); margin: 0; }
+
+        /* Glass Panel / Summary */
+        .data-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0; padding: 16px 8px; margin-bottom: 20px; }
+        .summary-stat { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 2px 20px; border-left: 1px solid var(--border); }
+        .summary-stat:first-child { border-left: none; }
+        .summary-label { font-size: 11px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+        .summary-value { font-size: 24px; font-weight: 800; color: var(--text-main); line-height: 1.1; }
+
+        /* Toolbar & Filters */
+        .data-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+        .search-field { flex: 1 1 260px; max-width: 440px; min-width: 200px; position: relative; }
+        .panel-search-input { width: 100%; height: 42px; padding: 0 36px 0 38px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); color: var(--text-main); font-size: 13px; outline: none; transition: border-color 0.2s, background 0.2s, box-shadow 0.2s; box-sizing: border-box; }
         .panel-search-input::placeholder { color: var(--text-muted); opacity: 0.8; }
         .panel-search-input:focus { border-color: var(--primary); background: var(--surface-hover); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 15%, transparent); }
-        .clients-tb-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; order: 3; }
-        .group-dlg-actions { display: flex; flex-direction: row; align-items: center; gap: 8px; flex-wrap: nowrap; margin-bottom: 12px; }
+
+        .filter-pill { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px; border-radius: 18px; background: var(--surface); border: 1px solid var(--border); color: var(--text-muted); font-size: 13px; font-weight: 600; cursor: pointer; transition: all 0.2s; white-space: nowrap; }
+        .filter-pill:hover { border-color: var(--primary); color: var(--text-main); background: var(--surface-hover); }
+        .filter-pill.active { background: var(--primary); color: #fff; border-color: var(--primary); box-shadow: 0 4px 12px color-mix(in srgb, var(--primary) 25%, transparent); }
+        .filter-pill.active b { background: rgba(255,255,255,0.22); color: #fff; }
+        .filter-pill b { font-family: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace; font-size: 12px; padding: 1px 6px; border-radius: 10px; background: var(--surface-hover); }
+
+        /* Data Table */
+        .table-wrapper { overflow-x: auto; border-radius: 16px; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05); }
+        .data-table { width: 100%; border-collapse: collapse; min-width: 900px; }
+        .data-table th { text-align: left; padding: 16px 20px; font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; border-bottom: 1px solid var(--border); background: var(--bg-color); letter-spacing: 0.04em; }
+        .data-table td { padding: 16px 20px; border-bottom: 1px solid var(--border); vertical-align: middle; color: var(--text-main); font-size: 14px; }
+        .data-table tr:last-child td { border-bottom: none; }
+        .data-table tr:hover td { background: var(--surface-hover); }
+
+        /* Cell Components */
+        .client-cell { display: flex; align-items: center; gap: 12px; min-width: 0; }
+        .client-avatar { width: 38px; height: 38px; border-radius: 50%; background: var(--icon-bg); color: var(--primary); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12px; letter-spacing: 0.02em; flex-shrink: 0; }
+        .client-name { font-weight: 700; font-size: 14px; color: var(--text-main); display: block; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .client-name:hover { color: var(--primary); }
+        .client-pass { font-family: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace; font-size: 11.5px; color: var(--text-muted); display: block; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+        .group-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 8px; background: var(--icon-bg); color: var(--primary); font-size: 12px; font-weight: 600; border: 1px solid color-mix(in srgb, var(--primary) 25%, transparent); cursor: pointer; white-space: nowrap; }
+        .group-chip.is-empty { background: var(--surface-hover); color: var(--text-muted); border-color: var(--border); cursor: default; }
+
+        /* Status Badges */
+        .status-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; white-space: nowrap; border: 1px solid var(--border); background: var(--surface-hover); color: var(--text-muted); }
+        .status-badge::before { content: ''; display: block; width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0; }
+
+        .status-badge.is-active { background: color-mix(in srgb, var(--success) 11%, transparent); color: var(--success); border-color: color-mix(in srgb, var(--success) 24%, transparent); }
+        .status-badge.is-active::before { background: var(--success); }
+
+        .status-badge.is-expiring { background: var(--icon-bg); color: var(--primary); border-color: color-mix(in srgb, var(--primary) 24%, transparent); }
+        .status-badge.is-expiring::before { background: var(--primary); }
+
+        .status-badge.is-expired { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 22%, transparent); }
+        .status-badge.is-expired::before { background: var(--danger); }
+
+        .status-badge.is-disabled { background: var(--surface-hover); color: var(--text-muted); border-color: var(--border); }
+        .status-badge.is-disabled::before { background: var(--text-muted); }
+
+        .status-badge.presence-online { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); border-color: color-mix(in srgb, var(--success) 30%, transparent); }
+        .status-badge.presence-online::before { background: var(--success); box-shadow: 0 0 6px color-mix(in srgb, var(--success) 60%, transparent); }
+
+        /* Режим правила маршрутизации: нейтральные бейджи по заполненным областям.
+           Намеренно без точки-индикатора и без статусной палитры — цвет не должен
+           читаться как состояние доступа (.status-badge выше остаётся у клиентов). */
+        .mode-badges { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+        .scope-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-hover); color: var(--text-main); font-size: 11.5px; font-weight: 600; line-height: 1.35; white-space: nowrap; }
+        .scope-badge b { font-size: 10px; font-weight: 800; letter-spacing: 0.04em; color: var(--text-muted); }
+        /* Таблица маршрутизации из восьми колонок: длинные «Шаблоны» и имя
+           правила переносятся, иначе на 1024 px она переполняется вбок. */
+        #routing-section .data-table td:first-child .client-name { white-space: normal; }
+        #routing-section .data-table td:nth-child(6) .cell-main { white-space: normal; }
+
+        /* Traffic Cell */
+        .traffic-cell { display: flex; flex-direction: column; gap: 3px; font-family: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace; font-size: 13px; white-space: nowrap; }
+        .traffic-cell .up { color: var(--primary); display: flex; align-items: center; gap: 4px; }
+        .traffic-cell .down { color: var(--text-muted); display: flex; align-items: center; gap: 4px; }
+
+        .expiry-cell { font-size: 13px; color: var(--text-main); font-weight: 600; white-space: nowrap; }
+        .expiry-cell small { display: block; margin-top: 2px; font-size: 11.5px; font-weight: 500; color: var(--text-muted); }
+        .expiry-cell.is-soon small { color: var(--primary); }
+        .expiry-cell.is-past small { color: var(--danger); }
+        .cell-main { display: block; font-size: 13px; font-weight: 600; color: var(--text-main); white-space: nowrap; }
+        .cell-main.is-danger { color: var(--danger); }
+        .cell-sub { display: block; margin-top: 2px; font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }
+        .cell-sub.is-danger { color: var(--danger); }
+        .activity-cell { font-size: 13px; color: var(--text-main); display: flex; flex-direction: column; gap: 2px; white-space: nowrap; }
+        .activity-cell small { font-size: 11.5px; color: var(--text-muted); }
+        .activity-cell .activity-last { font-size: 12.5px; }
+        .presence-online { align-self: flex-start; }
+        .token-edit-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+        .token-edit-row input { flex: 1 1 180px; min-width: 140px; height: 36px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text-main); padding: 0 10px; outline: none; }
+        .token-edit-row input:focus { border-color: var(--primary); }
+
+        /* Row Actions */
+        .row-actions { display: flex; gap: 6px; align-items: center; justify-content: flex-end; }
+        .icon-btn { width: 34px; height: 34px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); color: var(--text-main); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: all 0.2s; }
+        .icon-btn:hover { background: var(--surface-hover); border-color: var(--primary); color: var(--primary); }
+        .icon-btn.danger:hover { border-color: var(--danger); color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+
+        .table-empty { text-align: center; padding: 64px 20px; color: var(--text-muted); font-size: 15px; font-weight: 500; }
+
+        /* Group dialog */
+        .group-dlg-actions { display: flex; flex-direction: row; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
         .group-act-btn { height: 36px; font-size: 13px; border-radius: 8px; padding: 0 14px; box-sizing: border-box; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; font-weight: 600; flex-shrink: 0; }
-        .group-delete-btn {
-            background: transparent !important;
-            color: var(--danger) !important;
-            border: 1.5px solid var(--danger) !important;
-            box-shadow: none !important;
-        }
+        .group-delete-btn { background: transparent !important; color: var(--danger) !important; border: 1.5px solid var(--danger) !important; box-shadow: none !important; }
+        .group-delete-btn:hover { background: color-mix(in srgb, var(--danger) 10%, transparent) !important; }
         .group-action-row { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
         .group-action-control { flex: 1 1 0; min-width: 0; }
         .group-action-btn { width: 48px; height: 48px; min-width: 48px; padding: 0; border-radius: 12px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; }
-        .group-delete-btn:hover {
-            background: color-mix(in srgb, var(--danger) 10%, transparent) !important;
-        }
-        .group-search-wrapper { position: relative; display: inline-flex; align-items: center; flex: 1 1 auto; min-width: 140px; }
+        .group-search-wrapper { position: relative; display: inline-flex; align-items: center; flex: 1 1 220px; min-width: 180px; }
         .group-search-input { width: 100%; height: 36px; padding: 0 28px 0 38px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); color: var(--text-main); font-size: 13px; outline: none; box-sizing: border-box; transition: all 0.2s; }
         .group-search-input::placeholder { color: var(--text-muted); opacity: 0.8; }
         .group-search-input:focus { border-color: var(--primary); background: var(--surface-hover); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 15%, transparent); }
         .group-search-icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; }
-        .section-title { font-size: 22px; font-weight: 700; display: flex; align-items: center; gap: 10px; color: var(--text-main); }
-        .section-title svg { stroke: var(--primary); }
+        @media (min-width: 769px) {
+            .group-clients-table .data-table { min-width: 560px; }
+            .group-clients-table .data-table th,
+            .group-clients-table .data-table td { padding: 10px 12px; }
+        }
 
-        .table-wrapper { overflow-x: auto; border-radius: 16px; background: var(--surface); border: 1px solid var(--border); }
-        table { width: 100%; border-collapse: collapse; min-width: 900px; }
-        th { text-align: left; padding: 16px 20px; font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; border-bottom: 1px solid var(--border); background: var(--bg-color); transition: background 0.3s; }
-        td { padding: 16px 20px; border-bottom: 1px solid var(--border); vertical-align: middle; transition: background 0.2s, border-color 0.3s; }
-        tr:last-child td { border-bottom: none; }
-        tr:hover td { background: var(--surface-hover); }
+        /* Таблица клиентов: фиксированная раскладка колонок. В auto-раскладке
+           длинное имя или название группы растягивают таблицу шире контейнера —
+           на 1024 px колонка «Действия» уезжает за правый край и прячется за
+           горизонтальный скролл. Проценты держат все семь колонок внутри рамки,
+           а длинный текст обрезается многоточием (полное значение — в title).
+           Ниже 769 px работает карточная раскладка из 70-responsive.css. */
+        @media (min-width: 769px) {
+            #clients-section .data-table { table-layout: fixed; }
+            #clients-section .data-table th,
+            #clients-section .data-table td { overflow: hidden; }
+            #clients-section .data-table th:nth-child(1) { width: 20.5%; }
+            #clients-section .data-table th:nth-child(2) { width: 14.5%; }
+            #clients-section .data-table th:nth-child(3) { width: 11%; }
+            #clients-section .data-table th:nth-child(4) { width: 10.5%; }
+            #clients-section .data-table th:nth-child(5) { width: 10%; }
+            #clients-section .data-table th:nth-child(6) { width: 10.5%; }
+            #clients-section .data-table th:nth-child(7) { width: 23.5%; }
+            /* Группа — колонка с произвольной длиной текста: обрезаем чип по
+               ширине ячейки, а не выпускаем его поверх соседней колонки. */
+            #clients-section .group-chip { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+        }
 
-        .client-name { font-weight: 600; font-size: 15px; margin-bottom: 4px; display: flex; align-items: center; gap: 8px;}
-        .client-pw { font-family: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace; font-size: 12px; color: var(--primary); background: var(--icon-bg); padding: 2px 6px; border-radius: 4px; }
-
-        .traffic-flex { display: flex; flex-direction: column; gap: 4px; font-family: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace; font-size: 13px; }
-        .t-up { color: var(--primary); } .t-down { color: var(--primary); }
-
-        .badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; white-space: nowrap; }
-        .badge::before { content: ''; display: block; width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
-        .badge.active { background: var(--icon-bg); color: var(--primary); border: 1px solid var(--primary); }
-        .badge.inactive { background: var(--surface-hover); color: var(--text-muted); border: 1px solid var(--border); }
-        .badge.inactive::before { background: var(--text-muted); }
-        .badge.presence-badge { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); border: 1px solid color-mix(in srgb, var(--success) 25%, transparent); }
-        .badge.presence-badge::before { background: var(--success); }
-
-        .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-        .empty-state { text-align: center; padding: 64px 20px; color: var(--text-muted); }
-
+        /* Компактные метрики для планшетов и небольших ноутбуков (769–1199 px):
+           при 1024 px под контент остаётся ~975 px, и поджатые отступы,
+           типографика и кнопки действий убирают горизонтальный скролл. */
+        @media (min-width: 769px) and (max-width: 1199px) {
+            #clients-section .data-table th,
+            #clients-section .data-table td { padding: 12px; }
+            #clients-section .client-cell { gap: 8px; }
+            #clients-section .client-avatar { width: 32px; height: 32px; font-size: 11px; }
+            #clients-section .client-name { font-size: 13.5px; }
+            #clients-section .group-chip { padding: 4px 8px; font-size: 11px; }
+            #clients-section .status-badge { padding: 5px 9px; font-size: 11.5px; }
+            #clients-section .traffic-cell { font-size: 12px; }
+            #clients-section .expiry-cell { font-size: 12.5px; }
+            #clients-section .expiry-cell small,
+            #clients-section .cell-sub { font-size: 11px; }
+            #clients-section .activity-cell { font-size: 12.5px; white-space: normal; }
+            #clients-section .activity-last { line-height: 1.25; }
+            #clients-section .row-actions { gap: 3px; }
+            #clients-section .icon-btn { width: 30px; height: 30px; border-radius: 7px; }
+        }

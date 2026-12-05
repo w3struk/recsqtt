@@ -43,57 +43,103 @@
             return options.join('');
         }
 
-        async function openLinksAndTokensDlg() {
-            editingVkTokenId = null;
+        async function loadVkTokensPage() {
             await ensureVkTokensLoaded(true);
-            renderVkTokensList();
-            document.getElementById('linksAndTokensDlg').showModal();
+            if (!(window.clientsData || []).length || !(window.groupsData || []).length) {
+                await loadClients();
+            }
+            renderVkTokensPage();
         }
 
-        function renderVkTokensList() {
-            const container = document.getElementById('vkTokensList');
+        function tokenAssignmentCounts() {
+            const counts = new Map();
+            const ensure = id => {
+                if (!counts.has(id)) counts.set(id, { clients: 0, groups: 0 });
+                return counts.get(id);
+            };
+            for (const client of (window.clientsData || [])) {
+                if (client.token_source === 'client' && client.token_id) {
+                    ensure(client.token_id).clients++;
+                }
+            }
+            for (const group of (window.groupsData || [])) {
+                if (group.token_source === 'group' && group.token_id) {
+                    ensure(group.token_id).groups++;
+                }
+            }
+            return counts;
+        }
+
+        function renderVkTokensPage() {
+            const container = document.getElementById('tokensTableBody');
             if (!container) return;
+
+            const counts = tokenAssignmentCounts();
+            let assignedClients = 0;
+            let assignedGroups = 0;
+            let unassigned = 0;
+            for (const token of vkTokensCache) {
+                const count = counts.get(token.id) || { clients: 0, groups: 0 };
+                assignedClients += count.clients;
+                assignedGroups += count.groups;
+                if (!count.clients && !count.groups) unassigned++;
+            }
+            const setText = (id, value) => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = value;
+            };
+            setText('tokensStatTotal', vkTokensCache.length);
+            setText('tokensStatClients', assignedClients);
+            setText('tokensStatGroups', assignedGroups);
+            setText('tokensStatUnassigned', unassigned);
+
             if (!vkTokensCache.length) {
-                container.innerHTML = '<div style="color: var(--text-muted); font-size: 13px; padding: 8px 0;">В реестре пока нет токенов. Добавьте первый ниже.</div>';
+                container.innerHTML = '<tr><td colspan="4" class="table-empty">В реестре пока нет токенов. Добавьте первый в форме ниже.</td></tr>';
                 return;
             }
+
             container.innerHTML = vkTokensCache.map(token => {
+                const count = counts.get(token.id) || { clients: 0, groups: 0 };
                 if (editingVkTokenId === token.id) {
                     return `
-                    <div style="background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px;">
-                        <div class="hub-field-row" style="flex-wrap: wrap;">
-                            <input id="vkTokenEditUserId" class="hub-field-input" inputmode="numeric" maxlength="20" autocomplete="off" spellcheck="false" value="${esc(token.user_id || '')}" placeholder="VK user id (обязательно)">
-                            <input id="vkTokenEditToken" class="hub-field-input" type="password" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="Новый токен (пусто = не менять)">
-                        </div>
-                        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
-                            <button class="btn btn-ghost" onclick="cancelEditVkToken()">Отмена</button>
-                            <button class="btn btn-primary" onclick="saveVkTokenEntry('${esc(token.id)}')">Сохранить</button>
-                        </div>
-                    </div>`;
+                    <tr>
+                        <td colspan="4" data-label="Токен">
+                            <div class="token-edit-row">
+                                <input id="vkTokenEditUserId" inputmode="numeric" maxlength="20" autocomplete="off" spellcheck="false" value="${esc(token.user_id || '')}" placeholder="VK user id (обязательно)">
+                                <input id="vkTokenEditToken" type="password" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="Новый токен (пусто = не менять)">
+                                <button class="btn btn-ghost" onclick="cancelEditVkToken()">Отмена</button>
+                                <button class="btn btn-primary" onclick="saveVkTokenEntry('${esc(token.id)}')">Сохранить</button>
+                            </div>
+                        </td>
+                    </tr>`;
                 }
+                const mask = token.preview && token.preview !== '…' ? token.preview : '—';
                 return `
-                <div style="background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-                    <div style="min-width: 0;">
-                        <div style="font-weight: 600; font-size: 14px; color: var(--text-main); overflow-wrap: anywhere;">${esc(token.user_id ? 'VK uid ' + token.user_id : 'VK-токен')}</div>
-                        <div style="font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere;">${esc(token.preview || '—')}</div>
-                    </div>
-                    <div style="display: flex; gap: 8px; flex-shrink: 0;">
-                        <button class="btn btn-ghost" onclick="startEditVkToken('${esc(token.id)}')">Изменить</button>
-                        <button class="btn btn-ghost" style="color: var(--danger);" onclick="deleteVkTokenEntry('${esc(token.id)}')">Удалить</button>
-                    </div>
-                </div>`;
+                <tr>
+                    <td data-label="VK user id"><div class="client-cell"><div class="client-avatar">VK</div><div style="min-width:0"><span class="client-name">${esc(token.user_id ? 'VK uid ' + token.user_id : 'VK-токен')}</span><span class="client-pass">${esc(String(token.id || '').slice(0, 8))}</span></div></div></td>
+                    <td data-label="Маска токена"><span class="client-pass">${esc(mask)}</span></td>
+                    <td data-label="Назначено"><span class="cell-main">${count.clients} ${pluralRu(count.clients, 'клиент', 'клиента', 'клиентов')}</span><span class="cell-sub">${count.groups} ${pluralRu(count.groups, 'группа', 'группы', 'групп')}</span></td>
+                    <td data-label="Действия"><div class="row-actions">
+                        <button type="button" class="icon-btn" title="Изменить" aria-label="Изменить" onclick="startEditVkToken('${esc(token.id)}')">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+                        </button>
+                        <button type="button" class="icon-btn danger" title="Удалить" aria-label="Удалить" onclick="deleteVkTokenEntry('${esc(token.id)}')">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                        </button>
+                    </div></td>
+                </tr>`;
             }).join('');
         }
 
         function startEditVkToken(id) {
             editingVkTokenId = id;
-            renderVkTokensList();
+            renderVkTokensPage();
             document.getElementById('vkTokenEditUserId')?.focus();
         }
 
         function cancelEditVkToken() {
             editingVkTokenId = null;
-            renderVkTokensList();
+            renderVkTokensPage();
         }
 
         function validateVkTokenForm(token, userId) {
@@ -128,8 +174,8 @@
             document.getElementById('vkTokenNewToken').value = '';
             document.getElementById('vkTokenNewUserId').value = '';
             await ensureVkTokensLoaded(true);
-            renderVkTokensList();
             await loadClients();
+            renderVkTokensPage();
             showToast('Токен добавлен');
         }
 
@@ -150,8 +196,8 @@
             }
             editingVkTokenId = null;
             await ensureVkTokensLoaded(true);
-            renderVkTokensList();
             await loadClients();
+            renderVkTokensPage();
             showToast('Токен сохранён');
         }
 
@@ -166,8 +212,8 @@
             }
             if (editingVkTokenId === id) editingVkTokenId = null;
             await ensureVkTokensLoaded(true);
-            renderVkTokensList();
             await loadClients();
+            renderVkTokensPage();
             showToast('Токен удалён');
         }
 

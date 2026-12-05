@@ -19,9 +19,10 @@
             .brand-logo { width: 128px; }
             main { padding: 20px 12px 80px; gap: 20px; }
 
-            .tabs-container { width: 100%; margin-bottom: 4px; }
-            .tabs { display: flex; width: 100%; }
-            .tab-btn { flex: 1; justify-content: center; padding: 10px 0; font-size: 13px; }
+            .tabs-container { width: 100%; margin-bottom: 4px; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; }
+            .tabs-container::-webkit-scrollbar { display: none; }
+            .tabs { display: flex; width: max-content; min-width: 100%; }
+            .tab-btn { flex: 0 0 auto; padding: 10px 14px; font-size: 13px; }
 
             .dashboard { grid-template-columns: repeat(2, 1fr); gap: 12px; }
             .dashboard .stat-card {
@@ -71,6 +72,15 @@
             .stat-sub { font-size: 11px; }
             .progress-bar { margin-top: 4px; }
 
+            .data-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 0; padding: 16px 12px; }
+            .summary-stat { padding: 0 12px; }
+            .summary-stat:nth-child(odd) { border-left: none; }
+            .data-toolbar { flex-direction: column; align-items: stretch; gap: 10px; }
+            .data-toolbar .search-field { max-width: none; }
+            .data-toolbar > div { width: 100%; }
+            .filter-pill { height: 34px; padding: 0 12px; font-size: 12px; }
+            .page-head { align-items: flex-start; }
+            .page-title { font-size: 22px; }
             .section-header { flex-direction: column; align-items: flex-start; gap: 12px; }
             .section-header .btn { width: 100%; }
             .clients-toolbar { display: flex !important; flex-direction: column !important; align-items: stretch !important; gap: 8px !important; margin-bottom: 16px !important; justify-content: flex-start !important; }
@@ -95,7 +105,48 @@
             input:checked + .slider:before { transform: translateX(24px); }
             .setting-card { padding: 16px; }
 
-            .table-wrapper { background: transparent; border: none; }
+        }
+        @media(max-width: 480px) {
+            dialog { padding: 20px 12px !important; width: calc(100% - 16px) !important; }
+        }
+
+        /* Мобильный хром (≤768 px): вкладки 4+3, сводка 3+2 или 2×2, поиск
+           на всю ширину. Карточки таблиц живут в общем блоке ≤959 px ниже,
+           чтобы телефон и планшет не разъезжались. */
+        @media (max-width: 768px) {
+            main { padding: 16px 16px 80px; gap: 16px; }
+
+            /* Семь вкладок не влезают в 366 px: 4 + 3 вместо скролла вбок. */
+            .tabs-container { justify-content: flex-start; overflow: visible; }
+            .tabs { display: flex; flex-wrap: wrap; width: 100%; gap: 4px; }
+            .tab-btn { flex: 1 1 calc(25% - 3px); justify-content: center; padding: 10px 0; font-size: 11.5px; }
+            .tab-btn:nth-child(n+5) { flex: 1 1 calc(33.333% - 4px); }
+
+            /* Пять метрик — 3+2, четыре — 2×2. */
+            .data-summary { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; margin-bottom: 14px; }
+            .summary-stat { flex: 1 1 calc(33.333% - 6px); min-width: 0; border-left: none !important; background: var(--bg-color); border-radius: 12px; padding: 8px 10px; }
+            #clients-section .summary-stat, #groups-section .summary-stat { flex: 1 1 calc(33.333% - 6px); }
+            #tokens-section .summary-stat, #routing-section .summary-stat { flex: 1 1 calc(50% - 4px); }
+            .summary-label { font-size: 9.5px; letter-spacing: .05em; }
+            .summary-value { font-size: 20px; }
+
+            .data-toolbar { flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 14px; }
+            .data-toolbar .search-field { flex: 0 0 auto !important; max-width: none; min-width: 0; height: 44px; }
+            .data-toolbar .panel-search-input { height: 44px; }
+            .data-toolbar > div { width: 100%; }
+            .data-toolbar select { width: 100%; }
+            .filter-pill { height: 34px; padding: 0 12px; font-size: 12px; }
+        }
+
+        /* Планшетная полоса (769-959 px): таблицы в семь-восемь колонок с
+           действиями не влезают в контейнер, а auto-fit сводки роняет пятую
+           плитку под первую. На этой полосе разделы переходят на те же
+           карточки, что и на телефоне, но шапка и вкладки остаются
+           десктопными. Карточные правила вынесены сюда из двух блоков
+           <=768 px, чтобы телефон и планшет не разъезжались. */
+        @media (max-width: 959px) {
+            .table-wrapper { background: transparent; border: none; overflow: visible; }
+            .data-table { min-width: 0; }
             table, thead, tbody, th, td, tr { display: block; width: 100%; }
             thead { display: none; }
             tbody { display: flex; flex-direction: column; gap: 12px; }
@@ -134,7 +185,7 @@
                 display: inline-block;
             }
 
-            td[data-label="Пользователь"] {
+            td[data-label="Клиент"], td[data-label="Правило"] {
                 flex-direction: column;
                 align-items: flex-start;
                 gap: 4px;
@@ -142,10 +193,10 @@
                 padding-bottom: 8px;
                 margin-bottom: 2px;
             }
-            td[data-label="Пользователь"]::before {
+            td[data-label="Клиент"]::before, td[data-label="Правило"]::before {
                 display: none;
             }
-            td[data-label="Пользователь"] .client-name {
+            td[data-label="Клиент"] .client-name {
                 font-size: 15px;
                 font-weight: 700;
                 width: 100%;
@@ -167,7 +218,133 @@
                 gap: 6px;
                 margin-top: 0;
             }
+
+            #clients-section tbody,
+            #groups-section tbody,
+            #tokens-section tbody,
+            #routing-section tbody { gap: 10px; }
+
+            #clients-section tr,
+            #groups-section tr,
+            #tokens-section tr,
+            #routing-section tr { position: relative; display: flex; flex-direction: row; flex-wrap: wrap; padding: 12px; gap: 8px 10px; border-radius: 14px; }
+
+            #clients-section td,
+            #groups-section td,
+            #tokens-section td,
+            #routing-section td { display: flex; flex: 1 1 calc(50% - 5px); width: calc(50% - 5px); flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; border: none; padding: 0; }
+
+            #clients-section td::before,
+            #groups-section td::before,
+            #tokens-section td::before,
+            #routing-section td::before { content: attr(data-label); display: block; font-size: 9px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--text-muted); }
+
+            #clients-section td:first-child,
+            #groups-section td:first-child,
+            #tokens-section td:first-child,
+            #routing-section td:first-child { flex: 1 1 100%; width: 100%; flex-direction: column; align-items: flex-start; gap: 0; border-bottom: 1px solid var(--border); padding: 0 0 8px; margin: 0; }
+
+            #clients-section td:first-child::before,
+            #groups-section td:first-child::before,
+            #tokens-section td:first-child::before,
+            #routing-section td:first-child::before { content: none; }
+
+            #clients-section td:last-child,
+            #groups-section td:last-child,
+            #tokens-section td:last-child,
+            #routing-section td:last-child { flex: 1 1 100%; width: 100%; flex-direction: row; align-items: center; justify-content: flex-end; border-top: 1px solid var(--border); padding-top: 8px; margin-top: 2px; }
+
+            #clients-section td:last-child::before,
+            #groups-section td:last-child::before,
+            #tokens-section td:last-child::before,
+            #routing-section td:last-child::before { content: none; }
+
+            /* У клиента статус — в правом верхнем углу шапки, а не в сетке. */
+            #clients-section td:first-child { padding-right: 96px; }
+            #clients-section td[data-label="Статус"] { position: absolute; top: 14px; right: 12px; width: auto; flex: 0 0 auto; }
+            #clients-section td[data-label="Статус"]::before { content: none; }
+
+            /* Пустые состояния и форма редактирования токена — на всю ширину. */
+            #clients-section td.table-empty,
+            #groups-section td.table-empty,
+            #tokens-section td.table-empty,
+            #routing-section td.table-empty { display: block; flex: 1 1 100%; width: 100%; border: none; padding: 48px 16px; text-align: center; }
+            #clients-section td.table-empty::before,
+            #groups-section td.table-empty::before,
+            #tokens-section td.table-empty::before,
+            #routing-section td.table-empty::before { content: none; }
+            #tokens-section td[colspan]:not(.table-empty) { display: block; flex: 1 1 100%; width: 100%; border: none; padding: 0; }
+            #tokens-section td[colspan]:not(.table-empty)::before { content: none; }
+
+            #clients-section .client-avatar,
+            #tokens-section .client-avatar { width: 34px; height: 34px; font-size: 11px; }
+            #clients-section .client-cell { gap: 8px; }
+            #clients-section td:first-child .client-name,
+            #tokens-section td:first-child .client-name,
+            #routing-section td:first-child .client-name { font-size: 15px; }
+            #clients-section .client-pass,
+            #tokens-section .client-pass { font-size: 11px; }
+            #tokens-section td:first-child .client-pass { margin-top: 1px; }
+            #groups-section td:first-child .group-chip { background: transparent; border: none; padding: 0; font-size: 15px; font-weight: 700; color: var(--text-main); max-width: 100%; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle; }
+            #clients-section .status-badge { padding: 5px 10px; font-size: 11.5px; }
+            #clients-section .group-chip { padding: 3px 8px; font-size: 11.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle; }
+            #clients-section .traffic-cell { font-size: 12px; gap: 0; }
+            #clients-section .expiry-cell { font-size: 12.5px; }
+            #clients-section .activity-cell { gap: 1px; }
+            #clients-section .activity-cell .activity-last { font-size: 11.5px; }
+            #clients-section .activity-cell small { font-size: 11px; }
+            #clients-section .row-actions,
+            #groups-section .row-actions,
+            #tokens-section .row-actions,
+            #routing-section .row-actions { gap: 6px; }
+            #clients-section .icon-btn,
+            #groups-section .icon-btn,
+            #tokens-section .icon-btn,
+            #routing-section .icon-btn { width: 32px; height: 32px; }
+            #groups-section td:nth-child(6) { flex: 1 1 100%; width: 100%; }
+            #groups-section .cell-main,
+            #groups-section .cell-sub,
+            #routing-section .cell-main,
+            #routing-section .cell-sub { white-space: normal; }
+            #routing-section td[data-label="Режим"] { flex: 1 1 100%; width: 100%; }
+            #routing-section .mode-badges { flex-direction: row; flex-wrap: wrap; }
+            /* В карточке участника группы подписи без двоеточий, как в разделах. */
+            #groupDlg td::before { content: attr(data-label); }
         }
-        @media(max-width: 480px) {
-            dialog { padding: 20px 12px !important; width: calc(100% - 16px) !important; }
+
+        /* Семь вкладок в один ряд влезают только с ~820 px; ниже — 4+3. */
+        @media (min-width: 769px) and (max-width: 819px) {
+            .tabs-container { justify-content: flex-start; overflow: visible; }
+            .tabs { display: flex; flex-wrap: wrap; width: 100%; gap: 4px; }
+            .tab-btn { flex: 1 1 calc(25% - 3px); justify-content: center; padding: 10px 0; font-size: 12.5px; }
+            .tab-btn:nth-child(n + 5) { flex: 1 1 calc(33.333% - 4px); }
+        }
+
+        /* Пять метрик — 3+2, четыре — 2x2. Десктопные разделители остаются,
+           поэтому первая плитка каждого ряда теряет левую границу. */
+        @media (min-width: 769px) and (max-width: 959px) {
+            .data-summary { display: flex; flex-wrap: wrap; row-gap: 12px; }
+            #clients-section .summary-stat,
+            #groups-section .summary-stat { flex: 0 0 calc(100% / 3); }
+            #clients-section .summary-stat:nth-child(n + 4),
+            #groups-section .summary-stat:nth-child(n + 4) { flex: 0 0 50%; }
+            #tokens-section .summary-stat,
+            #routing-section .summary-stat { flex: 0 0 50%; }
+            #clients-section .summary-stat:nth-child(3n + 1),
+            #groups-section .summary-stat:nth-child(3n + 1),
+            #tokens-section .summary-stat:nth-child(2n + 1),
+            #routing-section .summary-stat:nth-child(2n + 1) { border-left: none; }
+            #clients-section .summary-stat:nth-child(n + 4),
+            #groups-section .summary-stat:nth-child(n + 4),
+            #tokens-section .summary-stat:nth-child(n + 3),
+            #routing-section .summary-stat:nth-child(n + 3) {
+                border-top: 1px solid var(--border);
+                padding-top: 12px;
+            }
+
+            /* На планшете подписи полей крупнее телефонных 9 px. */
+            #clients-section td::before,
+            #groups-section td::before,
+            #tokens-section td::before,
+            #routing-section td::before { font-size: 10.5px; }
         }

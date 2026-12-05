@@ -85,16 +85,24 @@
         async function logout() { await api("/api/logout", {method: "POST"}); sessionStorage.clear(); location.reload(); }
 
         function switchTab(tabId) {
+            const tabs = ['monitoring', 'clients', 'groups', 'tokens', 'routing', 'logs', 'settings'];
+            if (!tabs.includes(tabId)) tabId = 'monitoring';
             document.querySelectorAll('.tab-btn').forEach(btn => {
                 btn.classList.toggle('active', btn.getAttribute('data-tab') === tabId);
             });
-            document.getElementById('monitoring-section').style.display = tabId === 'monitoring' ? 'block' : 'none';
-            document.getElementById('clients-section').style.display = tabId === 'clients' ? 'block' : 'none';
-            document.getElementById('logs-section').style.display = tabId === 'logs' ? 'block' : 'none';
-            document.getElementById('settings-section').style.display = tabId === 'settings' ? 'block' : 'none';
+            for (const id of tabs) {
+                const section = document.getElementById(id + '-section');
+                if (section) section.style.display = id === tabId ? 'block' : 'none';
+            }
             localStorage.setItem('csqtt-active-tab', tabId);
-            if (tabId === 'clients') {
+            if (tabId === 'clients' || tabId === 'groups') {
                 loadClients();
+            }
+            if (tabId === 'tokens') {
+                loadVkTokensPage();
+            }
+            if (tabId === 'routing') {
+                loadRoutingPage();
             }
             if (tabId === 'logs') {
                 loadLogs();

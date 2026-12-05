@@ -15,10 +15,26 @@
             return 0;
         }
 
+        let clientStatusFilter = 'all';
+        let clientGroupFilterValue = '';
+
+        function filterClients(key) {
+            clientStatusFilter = key || 'all';
+            document.querySelectorAll('.filter-pill[data-filter]').forEach(btn => {
+                btn.classList.toggle('active', btn.getAttribute('data-filter') === clientStatusFilter);
+            });
+            renderMainClientsTable();
+        }
+
+        function handleClientGroupFilter(value) {
+            clientGroupFilterValue = value || '';
+            renderMainClientsTable();
+        }
+
         function handleMainSearch(val) {
             const clearBtn = document.getElementById('mainSearchClearBtn');
             if (clearBtn) clearBtn.style.display = val.trim() ? 'block' : 'none';
-            renderMainClientsCards();
+            renderMainClientsTable();
         }
 
         function clearMainSearch() {
@@ -27,82 +43,129 @@
                 input.value = '';
                 const clearBtn = document.getElementById('mainSearchClearBtn');
                 if (clearBtn) clearBtn.style.display = 'none';
-                renderMainClientsCards();
+                renderMainClientsTable();
                 input.focus();
             }
         }
 
-        function renderMainClientsCards() {
-            const container = document.getElementById('clientsCards');
+        function clientGroupName(client) {
+            const groupId = (client && client.group_id) || '';
+            if (!groupId) return '';
+            const group = (window.groupsData || []).find(g => g && g.id === groupId);
+            return group ? (group.name || '') : '';
+        }
+
+        function updateClientGroupFilterOptions() {
+            const select = document.getElementById('clientGroupFilter');
+            if (!select) return;
+            if (document.activeElement === select) return;
+            const previous = clientGroupFilterValue;
+            const options = ['<option value="">Все группы</option>'];
+            for (const group of (window.groupsData || [])) {
+                options.push(`<option value="${esc(group.id)}">${esc(group.name || 'Без названия')}</option>`);
+            }
+            options.push('<option value="__none__">Без группы</option>');
+            select.innerHTML = options.join('');
+            const valid = previous === '' || previous === '__none__'
+                || (window.groupsData || []).some(g => g && g.id === previous);
+            clientGroupFilterValue = valid ? previous : '';
+            select.value = clientGroupFilterValue;
+        }
+
+        function clientMatchesSearch(client, query) {
+            if (!query) return true;
+            const group = clientGroupName(client);
+            return calcMatchScore(client.name, query) > 0
+                || calcMatchScore(client.password, query) > 0
+                || (group ? calcMatchScore(group, query) > 0 : false);
+        }
+
+        function renderMainClientsTable() {
+            const container = document.getElementById('clientsTableBody');
             if (!container) return;
 
-            const groupStats = {};
-            for (const g of (window.groupsData || [])) {
-                groupStats[g.id] = { count: 0, up: 0, down: 0, active_sessions: 0, clients: [] };
+            const all = window.clientsData || [];
+            const statuses = { active: 0, expiring: 0, expired: 0, disabled: 0 };
+            let online = 0;
+            for (const client of all) {
+                const status = clientStatus(client);
+                statuses[status.key] = (statuses[status.key] || 0) + 1;
+                if ((Number(client.active_sessions) || 0) > 0) online++;
             }
-            const standaloneClients = [];
-            for (const c of (window.clientsData || [])) {
-                if (c.group_id && groupStats[c.group_id]) {
-                    groupStats[c.group_id].count++;
-                    groupStats[c.group_id].up += (c.up || 0);
-                    groupStats[c.group_id].down += (c.down || 0);
-                    groupStats[c.group_id].active_sessions += (c.active_sessions || 0);
-                    groupStats[c.group_id].clients.push(c);
-                } else {
-                    standaloneClients.push(c);
-                }
-            }
+
+            const setText = (id, value) => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = value;
+            };
+            const inactive = statuses.disabled + statuses.expired;
+            setText('clientsStatTotal', all.length);
+            setText('clientsStatOnline', online);
+            setText('clientsStatActive', statuses.active);
+            setText('clientsStatExpiring', statuses.expiring);
+            setText('clientsStatDisabled', inactive);
+            setText('clientsFilterCountAll', all.length);
+            setText('clientsFilterCountOnline', online);
+            setText('clientsFilterCountActive', statuses.active);
+            setText('clientsFilterCountExpiring', statuses.expiring);
+            setText('clientsFilterCountDisabled', inactive);
+            setText('clientsPageSub', `${all.length} ${pluralRu(all.length, 'клиент', 'клиента', 'клиентов')} · ${online} в сети · ${statuses.expiring} истекают на этой неделе`);
+
+            updateClientGroupFilterOptions();
 
             const query = (document.getElementById('mainSearchInput')?.value || '').trim();
-
-            if (!query) {
-                const groupsHtml = (window.groupsData || []).map(g => renderGroupCard(g, groupStats[g.id])).join('');
-                const standaloneHtml = standaloneClients.map(x => renderClientCard(x)).join('');
-                container.innerHTML = groupsHtml + standaloneHtml;
-                if (!groupsHtml && !standaloneHtml) {
-                    container.innerHTML = `<div class="empty-state" style="grid-column: 1/-1;">Клиентов ещё нет. Создайте первого клиента.</div>`;
+            const filtered = all.filter(client => {
+                const status = clientStatus(client).key;
+                if (clientStatusFilter === 'online') {
+                    if ((Number(client.active_sessions) || 0) <= 0) return false;
+                } else if (clientStatusFilter === 'disabled') {
+                    if (status !== 'disabled' && status !== 'expired') return false;
+                } else if (clientStatusFilter !== 'all' && status !== clientStatusFilter) {
+                    return false;
                 }
+                if (clientGroupFilterValue === '__none__') {
+                    if (client.group_id) return false;
+                } else if (clientGroupFilterValue && client.group_id !== clientGroupFilterValue) {
+                    return false;
+                }
+                return clientMatchesSearch(client, query);
+            });
+
+            if (!filtered.length) {
+                const message = all.length === 0
+                    ? 'Клиентов ещё нет. Создайте первого клиента.'
+                    : 'По выбранным фильтрам ничего не найдено.';
+                container.innerHTML = `<tr><td colspan="7" class="table-empty">${esc(message)}</td></tr>`;
                 refreshPresenceBadges();
                 return;
             }
 
-            const results = [];
-
-            for (const g of (window.groupsData || [])) {
-                let bestScore = calcMatchScore(g.name, query);
-                const st = groupStats[g.id] || { count: 0, clients: [] };
-                for (const c of st.clients) {
-                    const sc = calcMatchScore(c.name, query);
-                    if (sc > bestScore) bestScore = sc;
-                }
-                if (bestScore > 0) {
-                    results.push({
-                        type: 'group',
-                        score: bestScore,
-                        html: renderGroupCard(g, st)
-                    });
-                }
-            }
-
-            for (const c of standaloneClients) {
-                const sc = calcMatchScore(c.name, query);
-                if (sc > 0) {
-                    results.push({
-                        type: 'client',
-                        score: sc,
-                        html: renderClientCard(c)
-                    });
-                }
-            }
-
-            if (results.length === 0) {
-                container.innerHTML = `<div class="empty-state" style="grid-column: 1/-1; padding: 32px 16px;">По запросу «<b>${esc(query)}</b>» ничего не найдено.</div>`;
-                return;
-            }
-
-            results.sort((a, b) => b.score - a.score);
-            container.innerHTML = results.map(r => r.html).join('');
+            container.innerHTML = filtered.map(client => renderClientRow(client)).join('');
             refreshPresenceBadges();
+        }
+
+        async function toggleClientRow(password) {
+            const client = (window.clientsData || []).find(c => c.password === password);
+            if (!client) return;
+            const r = await api('/api/clients/' + encodeURIComponent(password) + '/toggle', { method: 'POST' });
+            if (r.ok) {
+                showToast('Статус изменён');
+                loadClients();
+            } else {
+                showToast(await r.text(), 'error');
+            }
+        }
+
+        async function deleteClientRow(password) {
+            const client = (window.clientsData || []).find(c => c.password === password);
+            if (!client) return;
+            if (!confirm(`Удалить доступ «${client.name || password}»?`)) return;
+            const r = await api('/api/clients/' + encodeURIComponent(password), { method: 'DELETE' });
+            if (r.ok) {
+                showToast('Доступ удалён');
+                loadClients();
+            } else {
+                showToast(await r.text(), 'error');
+            }
         }
 
         let clientsInFlight = false;
@@ -110,7 +173,7 @@
             if (clientsInFlight) return;
             clientsInFlight = true;
             try {
-                const [rC, rG] = await Promise.all([api("/api/clients"), api("/api/groups")]);
+                const [rC, rG] = await Promise.all([api('/api/clients'), api('/api/groups')]);
                 if (!rC.ok) return;
                 const a = await rC.json() || [];
                 window.clientsData = a;
@@ -122,7 +185,10 @@
                     window.groupsData = await rG.json() || [];
                 }
 
-                renderMainClientsCards();
+                renderMainClientsTable();
+                if (typeof renderGroupsTable === 'function') {
+                    renderGroupsTable();
+                }
 
                 if (window.currentViewingGroupId) {
                     refreshCurrentGroupDlgView();
@@ -133,4 +199,3 @@
                 clientsInFlight = false;
             }
         }
-

@@ -1,0 +1,63 @@
+        <div id="groups-section" style="display: none;">
+            <section>
+                <div class="page-head">
+                    <div>
+                        <h1 class="page-title">Группы</h1>
+                        <p class="page-sub">Управление группами пользователей, потоками и токенами</p>
+                    </div>
+                    <div>
+                        <button class="btn btn-primary" onclick="openNewGroupDlg()">Создать группу</button>
+                    </div>
+                </div>
+
+                <div class="glass-panel data-summary">
+                    <div class="summary-stat">
+                        <div class="summary-label">Всего групп</div>
+                        <div class="summary-value" id="groupsStatTotal">0</div>
+                    </div>
+                    <div class="summary-stat">
+                        <div class="summary-label">Участников</div>
+                        <div class="summary-value" id="groupsStatMembers">0</div>
+                    </div>
+                    <div class="summary-stat">
+                        <div class="summary-label">Отдано</div>
+                        <div class="summary-value" id="groupsStatUp">0 B</div>
+                    </div>
+                    <div class="summary-stat">
+                        <div class="summary-label">Принято</div>
+                        <div class="summary-value" id="groupsStatDown">0 B</div>
+                    </div>
+                    <div class="summary-stat">
+                        <div class="summary-label">Общий трафик</div>
+                        <div class="summary-value" id="groupsStatTraffic">0 B</div>
+                    </div>
+                </div>
+
+                <div class="data-toolbar">
+                    <div class="search-field" style="max-width: 480px;">
+                        <input type="text" id="groupsSearchInput" class="panel-search-input" placeholder="Поиск по названию группы..." oninput="handleGroupSearchInput(this.value)">
+                        <svg style="position: absolute; left: 12px; top: 12px; color: var(--text-muted); pointer-events: none;" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                        <button id="groupsSearchClearBtn" onclick="clearGroupSearchInput()" style="display: none; position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 4px;" title="Очистить">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="table-wrapper">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Название</th>
+                                <th>Участники</th>
+                                <th>Трафик</th>
+                                <th>Всего</th>
+                                <th>Потоки</th>
+                                <th>VK-токен</th>
+                                <th style="text-align: right;">Действия</th>
+                            </tr>
+                        </thead>
+                        <tbody id="groupsTableBody"></tbody>
+                    </table>
+                </div>
+            </section>
+        </div>

@@ -5,19 +5,19 @@ use crate::web_assets::PANEL_HTML;
 use crate::web_assets::THEME_TOKENS;
 
 #[test]
-fn main_client_render_refreshes_presence_badges_on_every_branch() {
+fn main_client_table_refreshes_presence_badges() {
     let template = PANEL_HTML.as_str();
     let start = template
-        .find("function renderMainClientsCards()")
-        .expect("main client render function");
+        .find("function renderMainClientsTable()")
+        .expect("main client table render function");
     let rest = &template[start..];
     let end = rest
         .find("\n        let clientsInFlight")
         .expect("end of main client render function");
     let body = &rest[..end];
     assert!(
-        body.matches("refreshPresenceBadges();").count() >= 2,
-        "both render branches must restore presence badges after rebuilding cards"
+        body.contains("refreshPresenceBadges();"),
+        "the table render must restore presence badges after rebuilding rows"
     );
 }
 
@@ -33,14 +33,12 @@ fn panel_template_uses_last_online_and_payload_window() {
 }
 
 #[test]
-fn client_card_badges_are_compact_and_non_wrapping() {
+fn table_status_badges_are_compact_and_non_wrapping() {
     let template = PANEL_HTML.as_str();
-    assert!(template.contains(".client-card-badges"));
-    assert!(template.contains(".client-card-badges .badge"));
+    assert!(template.contains(".status-badge"));
     assert!(template.contains("white-space: nowrap"));
-    assert!(template.contains("min-height: 34px"));
-    assert!(template.contains(".client-card-title > span"));
     assert!(template.contains("min-width: 0"));
+    assert!(template.contains(".presence-online"));
 }
 
 #[test]
@@ -129,8 +127,8 @@ fn panel_displays_compact_udp_traffic_counters() {
 }
 
 #[test]
-fn participant_cards_contain_ip_info() {
-    assert!(PANEL_HTML.contains("IP:"));
+fn client_edit_dialog_contains_ip_info() {
+    assert!(PANEL_HTML.contains("IP-адрес"));
 }
 
 #[test]
@@ -176,12 +174,71 @@ fn theme_tokens_are_identical_across_all_documents() {
     }
 }
 
-/// Карточка правила обязана показывать включённый пресет приложений:
-/// раньше «Шаблоны:» строились только из доменов и адресов.
+/// Таблица правил обязана показывать все три готовых списка.
 #[test]
-fn routing_rule_card_shows_the_app_preset() {
-    assert!(PANEL_HTML.contains("if (rule.preset_apps) templateParts.push('Приложения');"));
-    assert!(PANEL_HTML.contains("Шаблоны: ${templateLabel}"));
+fn routing_table_shows_all_templates() {
+    assert!(PANEL_HTML.contains("rule.preset_apps"));
+    assert!(PANEL_HTML.contains("rule.template_domains"));
+    assert!(PANEL_HTML.contains("rule.template_ips"));
+}
+
+/// «Охвачено» — это уникальные группы и клиенты, а не число назначений:
+/// одна группа в двух правилах остаётся одной группой. Шаблонов же считается
+/// столько, сколько флагов включено, а не сколько правил их использует.
+#[test]
+fn routing_summary_counts_unique_targets_and_each_template() {
+    let html = PANEL_HTML.as_str();
+    for needle in [
+        "const targetGroups = new Set();",
+        "const targetClients = new Set();",
+        "targetGroups.add(groupId)",
+        "targetClients.add(password)",
+        "setText('routingStatGroups', targetGroups.size)",
+        "setText('routingStatClients', targetClients.size)",
+        "if (rule.preset_apps) templatesTotal++",
+        "if (rule.template_domains) templatesTotal++",
+        "if (rule.template_ips) templatesTotal++",
+    ] {
+        assert!(
+            html.contains(needle),
+            "сводка маршрутизации потеряла {needle}"
+        );
+    }
+    for needle in ["targetGroupsTotal +=", "targetClientsTotal +="] {
+        assert!(
+            !html.contains(needle),
+            "назначения снова суммируются вместо уникальных целей: {needle}"
+        );
+    }
+}
+
+#[test]
+fn panel_has_seven_tabs_and_matching_sections() {
+    for tab in [
+        "monitoring",
+        "clients",
+        "groups",
+        "tokens",
+        "routing",
+        "logs",
+        "settings",
+    ] {
+        assert!(
+            PANEL_HTML.contains(&format!("data-tab=\"{tab}\"")),
+            "missing tab {tab}"
+        );
+        assert!(
+            PANEL_HTML.contains(&format!("id=\"{tab}-section\"")),
+            "missing section {tab}"
+        );
+    }
+    assert!(PANEL_HTML.contains("id=\"clientsTableBody\""));
+    assert!(PANEL_HTML.contains("id=\"groupsTableBody\""));
+    assert!(PANEL_HTML.contains("id=\"tokensTableBody\""));
+    assert!(PANEL_HTML.contains("id=\"routingRulesTableBody\""));
+    assert!(PANEL_HTML.contains("id=\"groupClientsTableBody\""));
+    assert!(!PANEL_HTML.contains("linksAndTokensDlg"));
+    assert!(!PANEL_HTML.contains("routingRulesDlg"));
 }
 
 /// Справочник API обязан документировать все три готовых списка, а не

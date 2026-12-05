@@ -34,11 +34,7 @@ const PANEL_CSS: &str = concat!(
     include_str!("web/panel/css/32-proxy.css"),
     include_str!("web/panel/css/35-forms.css"),
     include_str!("web/panel/css/40-dialog-base.css"),
-    include_str!("web/panel/css/42-client-cards.css"),
-    include_str!("web/panel/css/43-rule-card.css"),
     include_str!("web/panel/css/44-qr.css"),
-    include_str!("web/panel/css/45-hub.css"),
-    include_str!("web/panel/css/48-client-card-details.css"),
     include_str!("web/panel/css/55-rule-targets.css"),
     include_str!("web/panel/css/57-dialog-header.css"),
     include_str!("web/panel/css/60-toast.css"),
@@ -103,6 +99,18 @@ const PANEL_PARTS: &[PanelPart] = &[
         block: include_str!("web/panel/html/30-clients.html"),
     },
     PanelPart {
+        marker: "<!--__PANEL_GROUPS__-->",
+        block: include_str!("web/panel/html/32-groups.html"),
+    },
+    PanelPart {
+        marker: "<!--__PANEL_TOKENS__-->",
+        block: include_str!("web/panel/html/33-tokens.html"),
+    },
+    PanelPart {
+        marker: "<!--__PANEL_ROUTING__-->",
+        block: include_str!("web/panel/html/34-routing.html"),
+    },
+    PanelPart {
         marker: "<!--__PANEL_LOGS__-->",
         block: include_str!("web/panel/html/40-logs.html"),
     },
@@ -129,10 +137,6 @@ const PANEL_PARTS: &[PanelPart] = &[
     PanelPart {
         marker: "<!--__PANEL_DIALOGS_TEMPLATES__-->",
         block: include_str!("web/panel/html/68-dialogs-templates.html"),
-    },
-    PanelPart {
-        marker: "<!--__PANEL_DIALOGS_HUB__-->",
-        block: include_str!("web/panel/html/70-dialogs-hub.html"),
     },
     PanelPart {
         marker: "<!--__PANEL_DIALOGS_QR__-->",
@@ -331,11 +335,11 @@ mod tests {
     fn asset_order_is_pinned() {
         // Порядок чанков — это порядок каскада CSS и порядок исполнения JS.
         // Пары опорных фрагментов ловят случайную перестановку в списках.
-        let card = PANEL_CSS.find(".client-cards-grid").expect("client-cards");
+        let table = PANEL_CSS.find(".data-table").expect("data-table");
         let rule_targets = PANEL_CSS
             .find(".rule-targets-container")
             .expect("rule-targets");
-        assert!(card < rule_targets, "карточки должны идти до целей правил");
+        assert!(table < rule_targets, "таблицы должны идти до целей правил");
 
         let boot = PANEL_JS
             .find("navigator.serviceWorker.register")

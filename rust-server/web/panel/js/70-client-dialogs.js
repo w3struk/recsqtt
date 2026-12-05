@@ -1,12 +1,6 @@
-        async function openNewClientDlg(groupId = null) {
-            const targetGid = groupId || '';
+        async function openNewClientDlg() {
             const groups = window.groupsData || [];
-            const targetGroup = targetGid ? groups.find(g => g.id === targetGid) : null;
-            if (targetGid && !targetGroup) {
-                showToast("Группа не найдена, обновите список и попробуйте снова", "error");
-                return;
-            }
-            const scopeClients = (window.clientsData || []).filter(c => (c.group_id || '') === targetGid);
+            const scopeClients = window.clientsData || [];
             document.getElementById('cname').value = generateUniqueClientName(scopeClients.map(c => c.name));
             document.getElementById('days').value = '30';
             const workersInput = document.getElementById('new_workers');
@@ -16,7 +10,7 @@
                 groupSelect.innerHTML = '<option value="">Без группы</option>' + groups.map(g =>
                     `<option value="${esc(g.id)}">${esc(g.name || 'Без названия')}</option>`
                 ).join('');
-                groupSelect.value = targetGroup ? targetGid : '';
+                groupSelect.value = '';
             }
             await ensureVkTokensLoaded(true);
             const tokenSelect = document.getElementById('newClientTokenSelect');
@@ -127,9 +121,6 @@
                 linkErrorEl.textContent = c.link_error || '';
                 linkErrorEl.style.display = c.link_error ? 'block' : 'none';
             }
-            const qrBtn = document.getElementById('edit_qrBtn');
-            if (qrBtn) qrBtn.disabled = !c.link;
-
             document.getElementById('edit_statusBtn').innerHTML = c.active ? 'Выкл' : 'Вкл';
 
             document.getElementById('editDlg').showModal();

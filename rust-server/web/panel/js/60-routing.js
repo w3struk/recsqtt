@@ -1,55 +1,102 @@
-        async function openRoutingRulesDlg() {
+        async function loadRoutingPage() {
             await loadRoutingRules();
-            document.getElementById('routingRulesDlg').showModal();
         }
 
         async function loadRoutingRules() {
             let r = await api("/api/routing-rules");
             if (!r.ok) { showToast("Не удалось загрузить правила", "error"); return; }
             window.routingRulesData = await r.json() || [];
-            renderRoutingRulesList();
+            renderRoutingRulesTable();
         }
 
-        function renderRoutingRulesList() {
-            const container = document.getElementById('routingRulesList');
-            if (!window.routingRulesData || window.routingRulesData.length === 0) {
-                container.innerHTML = `<div class="empty-state" style="padding: 24px;">Нет созданных правил маршрутизации.</div>`;
+        // Режим правила показывается бейджами по заполненным областям:
+        // пустые списки ничего не решают, поэтому их режим не выводится.
+        // Сводного «смешанного» состояния нет — каждая область называет свой режим.
+        function routingModeBadges(rule) {
+            const modeName = (mode, legacyWhite) => {
+                const white = mode ? mode === 'whitelist' : !!legacyWhite;
+                return white ? 'белый' : 'чёрный';
+            };
+            const items = [];
+            if ((rule.packages || []).length || rule.preset_apps) {
+                items.push(['ПРИЛ', 'Приложения', modeName(rule.mode, rule.is_whitelist)]);
+            }
+            if ((rule.domains || []).length || rule.template_domains) {
+                items.push(['ДОМ', 'Домены', modeName(rule.domains_mode, rule.domains_is_whitelist)]);
+            }
+            if ((rule.ips || []).length || rule.template_ips) {
+                items.push(['АДР', 'Адреса', modeName(rule.ip_mode, rule.ip_is_whitelist)]);
+            }
+            if (!items.length) return '—';
+            return `<div class="mode-badges">${items.map(([tag, full, mode]) => {
+                const explanation = mode === 'белый'
+                    ? 'в туннель только перечисленное'
+                    : 'в туннель всё, кроме перечисленного';
+                return `<span class="scope-badge" title="${full} — ${mode} список: ${explanation}"><b>${tag}</b>${mode}</span>`;
+            }).join('')}</div>`;
+        }
+
+        function renderRoutingRulesTable() {
+            const container = document.getElementById('routingRulesTableBody');
+            if (!container) return;
+
+            const rules = window.routingRulesData || [];
+            // «Охвачено» — это уникальные группы и клиенты, а не число
+            // назначений: одна группа в двух правилах остаётся одной группой.
+            const targetGroups = new Set();
+            const targetClients = new Set();
+            let templatesTotal = 0;
+            for (const rule of rules) {
+                for (const groupId of rule.target_group_ids || []) targetGroups.add(groupId);
+                for (const password of rule.target_client_passwords || []) targetClients.add(password);
+                if (rule.preset_apps) templatesTotal++;
+                if (rule.template_domains) templatesTotal++;
+                if (rule.template_ips) templatesTotal++;
+            }
+            const setText = (id, value) => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = value;
+            };
+            setText('routingStatRules', rules.length);
+            setText('routingStatGroups', targetGroups.size);
+            setText('routingStatClients', targetClients.size);
+            setText('routingStatTemplates', templatesTotal);
+
+            if (!rules.length) {
+                container.innerHTML = '<tr><td colspan="8" class="table-empty">Нет созданных правил маршрутизации.</td></tr>';
                 return;
             }
-            container.innerHTML = window.routingRulesData.map(rule => {
-                const isWhite = rule.mode === 'whitelist';
-                const modeText = isWhite ? 'Белый список' : 'Чёрный список';
-                const modeBadge = `<span class="badge ${isWhite ? 'active' : 'inactive'}" style="font-size: 11px;">${modeText}</span>`;
+
+            container.innerHTML = rules.map(rule => {
+                const modeBadge = routingModeBadges(rule);
                 const appsCount = (rule.packages || []).length;
                 const domainsCount = (rule.domains || []).length;
+                const ipsCount = (rule.ips || []).length;
                 const targetGroups = (rule.target_group_ids || []).length;
                 const targetClients = (rule.target_client_passwords || []).length;
                 const templateParts = [];
                 if (rule.preset_apps) templateParts.push('Приложения');
                 if (rule.template_domains) templateParts.push('Домены');
                 if (rule.template_ips) templateParts.push('Адреса');
-                const templateLabel = templateParts.length ? templateParts.join(' + ') : 'Выкл';
+                const templateLabel = templateParts.length ? templateParts.join(' + ') : '—';
                 return `
-                <div class="rule-card">
-                    <div class="rule-card-header">
-                        <div style="display: flex; align-items: center; gap: 8px;">
-                            <div class="rule-card-title">${esc(rule.name || 'Без имени')}</div>
-                            ${modeBadge}
-                        </div>
-                        <div style="display: flex; gap: 6px;">
-                            <button class="btn btn-ghost" style="padding: 4px 10px; font-size: 12px; height: 30px;" onclick="openEditRoutingRuleDlg('${esc(rule.id)}')">Изменить</button>
-                            <button class="btn btn-ghost" style="padding: 4px 10px; font-size: 12px; height: 30px; color: var(--danger);" onclick="deleteRoutingRule('${esc(rule.id)}')">Удалить</button>
-                        </div>
-                    </div>
-                    <div style="display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px;">
-                        <span class="rule-chip">Приложений: ${appsCount}</span>
-                        <span class="rule-chip">Доменов: ${domainsCount}</span>
-                        <span class="rule-chip">Адресов: ${(rule.ips || []).length}</span>
-                        <span class="rule-chip">Шаблоны: ${templateLabel}</span>
-                        <span class="rule-chip">Целей: ${targetGroups} групп, ${targetClients} клиентов</span>
-                    </div>
-                </div>
-                `;
+                <tr onclick="openEditRoutingRuleDlg('${esc(rule.id)}')">
+                    <td data-label="Правило"><span class="client-name" title="${esc(rule.name || 'Без имени')}">${esc(rule.name || 'Без имени')}</span></td>
+                    <td data-label="Режим">${modeBadge}</td>
+                    <td data-label="Приложения"><span class="cell-main">${appsCount}</span></td>
+                    <td data-label="Домены"><span class="cell-main">${domainsCount}</span></td>
+                    <td data-label="Адреса"><span class="cell-main">${ipsCount}</span></td>
+                    <td data-label="Шаблоны"><span class="cell-main">${templateLabel}</span></td>
+                    <td data-label="Цели"><span class="cell-main">${targetGroups} ${pluralRu(targetGroups, 'группа', 'группы', 'групп')}</span><span class="cell-sub">${targetClients} ${pluralRu(targetClients, 'клиент', 'клиента', 'клиентов')}</span></td>
+                    <td data-label="Действия"><div class="row-actions">
+                        <button type="button" class="icon-btn" title="Изменить" aria-label="Изменить" onclick="event.stopPropagation(); openEditRoutingRuleDlg('${esc(rule.id)}')">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+                        </button>
+                        <button type="button" class="icon-btn danger" title="Удалить" aria-label="Удалить" onclick="event.stopPropagation(); deleteRoutingRule('${esc(rule.id)}')">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                        </button>
+                    </div></td>
+                </tr>`;
             }).join('');
         }
 

@@ -124,6 +124,23 @@
             }
         }
 
+        function handleGroupSearchInput(val) {
+            const clearBtn = document.getElementById('groupsSearchClearBtn');
+            if (clearBtn) clearBtn.style.display = val.trim() ? 'block' : 'none';
+            renderGroupsTable();
+        }
+
+        function clearGroupSearchInput() {
+            const input = document.getElementById('groupsSearchInput');
+            if (input) {
+                input.value = '';
+                const clearBtn = document.getElementById('groupsSearchClearBtn');
+                if (clearBtn) clearBtn.style.display = 'none';
+                renderGroupsTable();
+                input.focus();
+            }
+        }
+
         function handleGroupSearch(val) {
             const clearBtn = document.getElementById('groupSearchClearBtn');
             if (clearBtn) clearBtn.style.display = val.trim() ? 'block' : 'none';
@@ -138,6 +155,62 @@
                 if (clearBtn) clearBtn.style.display = 'none';
                 refreshCurrentGroupDlgView();
                 input.focus();
+            }
+        }
+
+        function renderGroupsTable() {
+            const container = document.getElementById('groupsTableBody');
+            if (!container) return;
+
+            const groups = window.groupsData || [];
+            let members = 0;
+            let up = 0;
+            let down = 0;
+            for (const group of groups) {
+                members += Number(group.member_count) || 0;
+                up += Number(group.up) || 0;
+                down += Number(group.down) || 0;
+            }
+            const setText = (id, value) => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = value;
+            };
+            setText('groupsStatTotal', groups.length);
+            setText('groupsStatMembers', members);
+            setText('groupsStatUp', size(up));
+            setText('groupsStatDown', size(down));
+            setText('groupsStatTraffic', size(up + down));
+
+            const query = (document.getElementById('groupsSearchInput')?.value || '').trim();
+            const filtered = query
+                ? groups.filter(group => calcMatchScore(group.name, query) > 0)
+                : groups;
+
+            if (!filtered.length) {
+                const message = groups.length === 0
+                    ? 'Групп пока нет. Создайте первую группу.'
+                    : 'По запросу ничего не найдено.';
+                container.innerHTML = `<tr><td colspan="7" class="table-empty">${esc(message)}</td></tr>`;
+                return;
+            }
+
+            container.innerHTML = filtered.map(group => renderGroupRow(group)).join('');
+        }
+
+        async function deleteGroupById(groupId) {
+            const group = (window.groupsData || []).find(g => g && g.id === groupId);
+            if (!group) return;
+            if (!confirm("Удалить группу? Все ключи внутри этой группы также будут безвозвратно удалены.")) return;
+            const r = await api("/api/groups/" + encodeURIComponent(groupId), { method: "DELETE" });
+            if (r.ok) {
+                showToast("Группа и все её ключи удалены");
+                if (window.currentViewingGroupId === groupId) {
+                    document.getElementById('groupDlg')?.close();
+                    window.currentViewingGroupId = null;
+                }
+                loadClients();
+            } else {
+                showToast(await r.text(), "error");
             }
         }
 
@@ -179,36 +252,25 @@
                 statsEl.textContent = `Участники: ${groupClients.length} · Трафик: ↑ ${size(sumUp)} / ↓ ${size(sumDown)} · Потоки: ${sumSessions}`;
             }
 
-            const container = document.getElementById('groupClientsCards');
+            const container = document.getElementById('groupClientsTableBody');
             if (!container) return;
 
             if (groupClients.length === 0) {
-                container.innerHTML = `<div class="empty-state" style="grid-column: 1/-1; padding: 24px;">В группе пока нет клиентов. Нажмите «Создать пароль», чтобы добавить.</div>`;
+                container.innerHTML = '<tr><td colspan="5" class="table-empty">В группе пока нет клиентов. Создайте доступ на вкладке «Клиенты» и выберите эту группу.</td></tr>';
                 return;
             }
 
             const query = (document.getElementById('groupSearchInput')?.value || '').trim();
-            if (!query) {
-                container.innerHTML = groupClients.map(c => renderClientCard(c)).join('');
-                refreshPresenceBadges();
+            const matched = query
+                ? groupClients.filter(c => calcMatchScore(c.name, query) > 0)
+                : groupClients;
+
+            if (!matched.length) {
+                container.innerHTML = `<tr><td colspan="5" class="table-empty">По запросу «<b>${esc(query)}</b>» в группе ничего не найдено.</td></tr>`;
                 return;
             }
 
-            const matched = [];
-            for (const c of groupClients) {
-                const sc = calcMatchScore(c.name, query);
-                if (sc > 0) {
-                    matched.push({ score: sc, html: renderClientCard(c) });
-                }
-            }
-
-            if (matched.length === 0) {
-                container.innerHTML = `<div class="empty-state" style="grid-column: 1/-1; padding: 24px;">По запросу «<b>${esc(query)}</b>» в группе ничего не найдено.</div>`;
-                return;
-            }
-
-            matched.sort((a, b) => b.score - a.score);
-            container.innerHTML = matched.map(m => m.html).join('');
+            container.innerHTML = matched.map(c => renderClientRowCompact(c)).join('');
             refreshPresenceBadges();
         }
 
@@ -280,10 +342,6 @@
             document.getElementById('groupDlg').showModal();
         }
 
-        function createClientInCurrentGroup() {
-            openNewClientDlg(window.currentViewingGroupId);
-        }
-
         async function copyClientSubLink(subUuid, btn) {
             if (!subUuid) {
                 showToast("У клиента нет ссылки подписки", "error");
@@ -304,17 +362,5 @@
 
         async function deleteCurrentGroup() {
             if (!window.currentViewingGroupId) return;
-            if (!confirm("Удалить группу? Все ключи внутри этой группы также будут безвозвратно удалены.")) return;
-            let r = await api("/api/groups/" + encodeURIComponent(window.currentViewingGroupId), {
-                method: "DELETE"
-            });
-            if (r.ok) {
-                showToast("Группа и все её ключи удалены");
-                document.getElementById('groupDlg').close();
-                window.currentViewingGroupId = null;
-                loadClients();
-            } else {
-                showToast(await r.text(), "error");
-            }
+            await deleteGroupById(window.currentViewingGroupId);
         }
-

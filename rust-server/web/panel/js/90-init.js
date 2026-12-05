@@ -8,7 +8,9 @@
             if (updateIntervalId) clearInterval(updateIntervalId);
             updateIntervalId = setInterval(() => {
                 loadStats();
-                if (document.getElementById('clients-section').style.display !== 'none' && Date.now() >= nextClientsRefreshAt) {
+                const clientsVisible = document.getElementById('clients-section')?.style.display !== 'none';
+                const groupsVisible = document.getElementById('groups-section')?.style.display !== 'none';
+                if ((clientsVisible || groupsVisible) && Date.now() >= nextClientsRefreshAt) {
                     loadClients();
                     nextClientsRefreshAt = Date.now() + 30000;
                 }
@@ -38,7 +40,7 @@
         const dlBtn = document.getElementById('downloadLogBtn');
         if (dlBtn) dlBtn.href = (basePath || '') + '/api/logs/download';
         updateApiDocsPaths();
-        loadStats(); loadSettings(); if (savedTab === 'clients') { loadClients(); } if (savedTab === 'logs') { loadLogs(); }
+        loadStats(); loadSettings(); if (savedTab === 'clients' || savedTab === 'groups') { loadClients(); } if (savedTab === 'logs') { loadLogs(); }
 
         const savedInterval = parseInt(localStorage.getItem('csqtt-update-interval'), 10) || 3000;
         const selectElem = document.getElementById('updateIntervalSelect');
@@ -105,12 +107,6 @@
             const container = document.getElementById('qrCodeContainer');
             if (container) container.innerHTML = generateQrSvg(link);
             document.getElementById('qrDlg').showModal();
-        }
-
-        function openQrModalForActiveClient() {
-            if (typeof activeClient !== 'undefined' && activeClient) {
-                openQrModalForClient(activeClient.password);
-            }
         }
 
         async function copyQrDlgLink(btn) {

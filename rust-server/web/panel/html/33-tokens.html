@@ -1,0 +1,61 @@
+        <div id="tokens-section" style="display: none;">
+            <section>
+                <div class="page-head">
+                    <div>
+                        <h1 class="page-title">Токены</h1>
+                        <p class="page-sub">Реестр VK-токенов для авторизации туннелей и подписок</p>
+                    </div>
+                </div>
+
+                <div class="glass-panel data-summary">
+                    <div class="summary-stat">
+                        <div class="summary-label">Всего токенов</div>
+                        <div class="summary-value" id="tokensStatTotal">0</div>
+                    </div>
+                    <div class="summary-stat">
+                        <div class="summary-label">Клиентов используют</div>
+                        <div class="summary-value" id="tokensStatClients">0</div>
+                    </div>
+                    <div class="summary-stat">
+                        <div class="summary-label">Групп используют</div>
+                        <div class="summary-value" id="tokensStatGroups">0</div>
+                    </div>
+                    <div class="summary-stat">
+                        <div class="summary-label">Не назначены</div>
+                        <div class="summary-value" id="tokensStatUnassigned">0</div>
+                    </div>
+                </div>
+
+                <div class="table-wrapper">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>VK user id</th>
+                                <th>Маска токена</th>
+                                <th>Назначено</th>
+                                <th style="text-align: right;">Действия</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tokensTableBody"></tbody>
+                    </table>
+                </div>
+
+                <div class="glass-panel" style="padding: 20px; margin-top: 20px;">
+                    <div style="font-size: 15px; font-weight: 700; margin-bottom: 12px; color: var(--text-main);">Добавить токен в реестр</div>
+                    <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end;">
+                        <div style="flex: 1 1 180px; min-width: 160px;">
+                            <label for="vkTokenNewUserId" style="display: block; font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px;">VK User ID</label>
+                            <input id="vkTokenNewUserId" class="panel-search-input" inputmode="numeric" maxlength="20" autocomplete="off" spellcheck="false" placeholder="Например: 12345678" style="height: 42px;">
+                        </div>
+                        <div style="flex: 2 1 320px; min-width: 220px;">
+                            <label for="vkTokenNewToken" style="display: block; font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px;">VK Токен</label>
+                            <input id="vkTokenNewToken" class="panel-search-input" type="password" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="Вставьте токен..." style="height: 42px;">
+                        </div>
+                        <div>
+                            <button class="btn btn-primary" style="height: 42px; padding: 0 24px;" onclick="createVkTokenEntry()">Добавить токен</button>
+                        </div>
+                    </div>
+                    <div class="field-hint" style="margin-top: 10px;">VK user id обязателен (только цифры, до 20). Клиент использует свой токен, иначе токен группы. Без эффективного токена ссылка не создаётся, а публичная подписка отвечает 409. Токены write-only: API отдаёт только маску.</div>
+                </div>
+            </section>
+        </div>
