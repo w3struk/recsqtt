@@ -22,7 +22,9 @@ internal object UpdateLaunchGuard {
             packageWasUpdated = packageInfo.lastUpdateTime > packageInfo.firstInstallTime,
         )
         if (previous != token) {
-            preferences.edit(commit = true) { putString(LAST_TOKEN, token) }
+            // Без commit: синхронная запись с fsync на main держит холодный старт.
+            // Потеря записи безопасна — следующий запуск снова сбросит состояние.
+            preferences.edit { putString(LAST_TOKEN, token) }
         }
         discard
     }.getOrElse { error ->

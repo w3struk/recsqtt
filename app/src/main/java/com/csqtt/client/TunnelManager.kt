@@ -904,7 +904,8 @@ object TunnelManager {
                         if (!isCurrent(identity)) return true
                         config.value = configStr
                     }
-                    activeScope.launch(Dispatchers.Main) {
+                    // Диск, GZIP и блокирующая запись в stdin — вне main.
+                    activeScope.launch(RoutingApplyDispatch.dispatcher) {
                         if (!isCurrent(identity)) return@launch
                         if (configStr.startsWith("TUNCONF:")) {
                             ensureVpnStarted(configStr, identity, reason = "tunconf")
@@ -917,7 +918,7 @@ object TunnelManager {
             is TunnelEventParser.Event.Routing -> {
                 val routingJsonStr = event.routing.trim()
                 if (routingJsonStr.isNotEmpty()) {
-                    activeScope.launch(Dispatchers.Main) {
+                    activeScope.launch(RoutingApplyDispatch.dispatcher) {
                         if (!isCurrent(identity)) return@launch
                         val rule = parseServerRoutingRuleJson(routingJsonStr)
                         if (rule == null) {
@@ -933,7 +934,7 @@ object TunnelManager {
                 // Сервер явно сказал, что правила у этого подключения нет:
                 // очищаем ранее полученное, иначе после отвязки правила на
                 // сервере приложение продолжало бы применять старый whitelist.
-                activeScope.launch(Dispatchers.Main) {
+                activeScope.launch(RoutingApplyDispatch.dispatcher) {
                     if (!isCurrent(identity)) return@launch
                     val (clientIp, dns) = RoutingConfigPolicy.tunnelEndpoints(config.value)
                     applyServerRoutingRule(null, clientIp, dns, identity)
