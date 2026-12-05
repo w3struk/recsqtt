@@ -14,8 +14,8 @@ app/src/main/assets/recsqtt-linux-*
 rust-server/dist/
 
 .vscode/settings.json
-.slim/deepwork/
-.slim/deepwork/**
+.slim
+.idea
 .codegraph/
 docs/superpowers/
 .superpowers/brainstorm

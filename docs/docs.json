@@ -1,0 +1,103 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "reCSQTT",
+  "colors": {
+    "primary": "#1475FD",
+    "light": "#3DBFFD",
+    "dark": "#0450FC"
+  },
+  "favicon": "/favicon.svg",
+  "logo": {
+    "light": "/logo/light.svg",
+    "dark": "/logo/dark.svg"
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Начало работы",
+        "pages": [
+          "introduction",
+          "quickstart",
+          "installation"
+        ]
+      },
+      {
+        "group": "Панель управления",
+        "pages": [
+          "panel/overview",
+          "panel/clients",
+          "panel/groups",
+          "panel/tokens",
+          "panel/routing",
+          "panel/settings",
+          "panel/subscriptions",
+          "panel/api"
+        ]
+      },
+      {
+        "group": "Android-клиент",
+        "pages": [
+          "client/connection",
+          "client/routing",
+          "client/settings"
+        ]
+      },
+      {
+        "group": "Инструменты",
+        "pages": [
+          "tools/csqttctl",
+          "tools/docker",
+          "tools/link-format",
+          "tools/troubleshooting"
+        ]
+      },
+      {
+        "group": "Справочник",
+        "pages": [
+          "reference/limits"
+        ]
+      }
+    ]
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "GitHub",
+        "href": "https://github.com/w3struk/recsqtt"
+      },
+      {
+        "label": "Releases",
+        "href": "https://github.com/w3struk/recsqtt/releases"
+      }
+    ],
+    "primary": {
+      "type": "button",
+      "label": "Скачать APK",
+      "href": "https://github.com/w3struk/recsqtt/releases/latest"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/w3struk/recsqtt"
+    }
+  },
+  "contextual": {
+    "options": [
+      "copy",
+      "view",
+      "chatgpt",
+      "claude",
+      "perplexity",
+      "mcp",
+      "cursor",
+      "vscode"
+    ]
+  },
+  "redirects": [
+    {
+      "source": "/",
+      "destination": "/introduction"
+    }
+  ]
+}

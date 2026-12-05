@@ -1,0 +1,194 @@
+---
+title: "REST API"
+description: "Авторизация, основные эндпоинты, batch-операции и ограничения API панели"
+---
+
+Панель отдаёт REST API на том же HTTPS-порту, что и интерфейс. API используется для Telegram-ботов, биллинга и внешних панелей. Встроенная документация с примерами доступна по кнопке **API** в шапке панели.
+
+## Базовый URL
+
+- IP-режим: `https://<ip>:46002`
+- Доменный режим: `https://<domain>`
+- Если задан secret path: `https://<host>/<secret>`
+
+Пути API добавляются к базовому URL. Публичные подписки (`/{uuid}/sub`, `/{uuid}/json`, `/api/sub/{uuid}`) остаются от корня и secret path не используют.
+
+## Авторизация
+
+Рекомендуемый заголовок:
+
+```http
+X-API-Key: <пароль_панели>
+```
+
+Альтернатива:
+
+```http
+Authorization: Bearer <пароль_панели>
+```
+
+Cookie `csqtt_session` работает для браузера, но для интеграций используйте ключ или Bearer. Пароль панели даёт полный доступ к API, включая экспорт секретов. Храните его как секрет.
+
+## Клиенты
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| `GET` | `/api/clients` | Список клиентов; фильтры `group_id`, `active`, `search` |
+| `POST` | `/api/clients` | Создать клиента |
+| `GET` | `/api/clients/{password}` | Один клиент |
+| `POST` | `/api/clients/{password}` | Обновить имя, срок, порт, группу или токен |
+| `DELETE` | `/api/clients/{password}` | Удалить клиента и разорвать сессии |
+| `POST` | `/api/clients/{password}/extend` | Продлить срок |
+| `POST` | `/api/clients/{password}/toggle` | Включить или выключить |
+| `POST` | `/api/clients/{password}/unbind` | Сбросить привязку и сессии |
+| `POST` | `/api/clients/{password}/reset-traffic` | Обнулить счётчики |
+| `POST` | `/api/clients/{password}/sub-link/regenerate` | Перегенерировать `sub_uuid` |
+
+Создание:
+
+```bash
+curl -X POST https://vpn.example.com/api/clients \
+  -H "X-API-Key: $CSQTT_PANEL_PASSWORD" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "TelegramUser",
+    "days": 30,
+    "group_id": "grp_...",
+    "vk_token_id": "vkt_...",
+    "workers": 20
+  }'
+```
+
+Поля:
+
+- `days` — `0` (бессрочно) до `3650`;
+- `workers` — `0` (клиентские) или `3–100`;
+- `password` — необязательный свой пароль, минимум 4 символа;
+- `peer_port` — необязательный UDP-порт;
+- `group_id` — необязательная группа;
+- `vk_token_id` — токен из реестра; отсутствие поля означает наследование токена группы, `null`/`""` снимает клиентский токен.
+
+Если эффективного VK-токена нет, создание возвращает `400`. Обновление в таком случае может вернуть `200` с пустым `link` и причиной в `link_error`.
+
+## Группы
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| `GET` | `/api/groups` | Список групп |
+| `POST` | `/api/groups` | Создать группу |
+| `PUT` | `/api/groups/{id}` | Обновить группу |
+| `DELETE` | `/api/groups/{id}` | Удалить группу и её клиентов |
+| `GET` | `/api/groups/{id}/clients` | Клиенты группы |
+
+```json
+{
+  "name": "VIP",
+  "routing_rule_id": "rule_...",
+  "vk_token_id": "vkt_...",
+  "workers": 20
+}
+```
+
+## VK-токены
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| `GET` | `/api/vk-tokens` | Реестр; секреты маскируются |
+| `POST` | `/api/vk-tokens` | Добавить токен |
+| `PUT` | `/api/vk-tokens/{id}` | Обновить токен |
+| `DELETE` | `/api/vk-tokens/{id}` | Удалить токен |
+
+```json
+{
+  "user_id": "12345678",
+  "token": "vk1.a...."
+}
+```
+
+`user_id` обязателен: только цифры, до 20 символов. Полный токен не возвращается даже авторизованному API; исключение — экспорт.
+
+## Маршрутизация
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| `GET` | `/api/routing-rules` | Список правил |
+| `POST` | `/api/routing-rules` | Создать правило |
+| `PUT` | `/api/routing-rules/{id}` | Обновить правило |
+| `DELETE` | `/api/routing-rules/{id}` | Удалить правило |
+| `GET` | `/api/template-domains` | Готовый список RU-доменов |
+| `GET` | `/api/template-ips` | Готовый список RU-адресов |
+| `GET` | `/api/preset-apps` | Пресет RU-приложений `red`/`orange` |
+
+Правило принимает режимы `mode`, `domains_mode`, `ip_mode` (`whitelist`/`blacklist`), `packages`, `direct_domains`, `ips`, `template_domains`, `template_ips`, `preset_apps`, `assigned_groups`, `assigned_clients`. Тело ограничено 256 КиБ.
+
+## Подписки
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| `GET` | `/{sub_uuid}/sub` | HTML-страница подписки |
+| `GET` | `/{sub_uuid}/json` | JSON подписки |
+| `GET` | `/{sub_uuid}/sub.json` | JSON подписки |
+| `GET` | `/api/sub/{sub_uuid}` | JSON подписки |
+
+Без эффективного VK-токена — `409`.
+
+## Batch-операции
+
+| Метод | Путь | Тело |
+| --- | --- | --- |
+| `POST` | `/api/clients/batch-toggle` | `{"passwords":[...],"active":true}` |
+| `POST` | `/api/clients/batch-extend` | `{"passwords":[...],"days":30}` |
+| `POST` | `/api/clients/batch-reset-traffic` | `{"passwords":[...]}` |
+| `POST` | `/api/clients/batch-delete` | `{"passwords":[...]}` |
+| `POST` | `/api/clients/batch-group` | `{"passwords":[...],"group_id":"..."}` |
+
+Batch-ответы возвращают счётчики: `updated`, `deleted`, `moved`.
+
+## Локальный прокси
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| `GET` | `/api/local-proxy` | Список профилей и активный |
+| `POST` | `/api/local-proxy` | Создать профиль |
+| `PUT` | `/api/local-proxy/profiles/{id}` | Обновить профиль |
+| `DELETE` | `/api/local-proxy/profiles/{id}` | Удалить профиль |
+| `POST` | `/api/local-proxy/activate/{id}` | Активировать |
+| `POST` | `/api/local-proxy/deactivate` | Деактивировать |
+
+## Система и бэкап
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| `GET` | `/api/stats` | CPU, RAM, сессии, скорость |
+| `GET` | `/api/diagnostics/dpi` | Телеметрия DPI |
+| `POST` | `/api/memory/trim` | Освободить неиспользуемую RAM |
+| `GET`/`POST` | `/api/settings` | Глобальные настройки |
+| `POST` | `/api/settings/dns` | Быстрая смена DNS |
+| `POST` | `/api/settings/restart-interval` | Интервал автоперезапуска |
+| `GET` | `/api/export` | Экспорт `version: 4` с секретами |
+| `POST` | `/api/import` | Импорт v2/v3/v4 |
+| `GET` | `/api/logs` | Журнал сервера |
+| `POST` | `/api/logs/toggle` | Включить или выключить запись |
+| `POST` | `/api/logs/clear` | Очистить журнал |
+| `GET` | `/api/logs/download` | Скачать журнал |
+| `POST` | `/api/reboot` | Мягкий перезапуск сервера |
+
+## Коды ответов
+
+| Код | Когда |
+| --- | --- |
+| `200` | Успех; в update может быть пустой `link` и `link_error` |
+| `400` | Ошибка валидации, нет эффективного VK-токена |
+| `401` | Неверный ключ, Bearer или протухшая cookie |
+| `409` | Подписка без эффективного VK-токена |
+| `410` | Устаревшая массовая установка VK-токена |
+| `429` | Слишком много попыток входа с одного IP |
+| `500` | Внутренняя ошибка сервера |
+
+## Ограничения
+
+- API не является OpenAPI: схема описана в панели и этой странице.
+- Экспорт содержит полные VK-токены и пароли клиентов.
+- Импорт — слияние, а не замена базы.
+- Пароль панели = полный доступ; отдельного read-only ключа нет.
+- Смена host, портов или secret path делается установщиком, а не API.
